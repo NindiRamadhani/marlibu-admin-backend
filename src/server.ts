@@ -20,12 +20,37 @@ import settingRoutes from './routes/settingRoutes';
 import transportRoutes from './routes/transportRoutes';
 import scheduleRoutes from './routes/scheduleRoutes';
 
+// <-- BARU: route & middleware untuk user mobile
+import mobileProfileRoutes from './routes/mobileProfileRoutes';
+import { authMiddleware } from './middlewares/authMiddleware';
+import { authorizeRoles } from './middlewares/roleMiddleware';
+
 const app = express();
+
+// <-- BARU: daftar origin yang diizinkan (admin frontend + Flutter web saat development)
+const allowedOrigins = (process.env.FRONTEND_URL || 'http://localhost:3000')
+  .split(',')
+  .map((o) => o.trim());
 
 // Middleware CORS
 app.use(
   cors({
-    origin: process.env.FRONTEND_URL || 'http://localhost:3000',
+    origin: (origin, callback) => {
+      // Aplikasi mobile native tidak mengirim header Origin
+      if (!origin) return callback(null, true);
+
+      if (allowedOrigins.includes(origin)) return callback(null, true);
+
+      // Saat development, izinkan Flutter web (port localhost acak)
+      if (
+        process.env.NODE_ENV !== 'production' &&
+        /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)
+      ) {
+        return callback(null, true);
+      }
+
+      return callback(new Error('Origin tidak diizinkan oleh CORS'));
+    },
     credentials: true,
   })
 );
@@ -47,6 +72,14 @@ app.use('/api/routes', routeRoutes);
 app.use('/api/settings', settingRoutes);
 app.use('/api/transports', transportRoutes);
 app.use('/api/schedules', scheduleRoutes);
+
+// <-- BARU: route khusus user aplikasi mobile (hanya role 'user')
+app.use(
+  '/api/mobile/profile',
+  authMiddleware,
+  authorizeRoles('user'),
+  mobileProfileRoutes
+);
 
 // Health Check
 app.get('/api/health', (_req, res) => {
