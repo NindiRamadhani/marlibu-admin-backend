@@ -14,93 +14,67 @@ export interface CreateBookingInput {
   notes?: string | null;
 }
 
+// Query dasar: mendukung booking reguler (lewat jadwal) dan privat trip
+const BOOKING_SELECT = `
+  SELECT
+    b.id,
+    b.booking_code,
+    b.customer_id,
+    b.schedule_id,
+    b.booking_type,
+    b.booking_datetime,
+    b.passenger_count,
+    b.ticket_price,
+    b.subtotal,
+    b.discount_amount,
+    b.total_amount,
+    b.booking_status,
+    b.notes,
+
+    c.name AS customer_name,
+    c.email AS customer_email,
+    c.phone AS customer_phone,
+
+    s.schedule_code,
+    s.departure_datetime,
+    s.arrival_datetime,
+
+    r.origin_city,
+    COALESCE(r.destination_city, pc.city_name) AS destination_city,
+
+    COALESCE(t.vehicle_name, pt.vehicle_name) AS vehicle_name,
+    COALESCE(t.vehicle_type, pt.vehicle_type) AS vehicle_type,
+    COALESCE(t.plate_number, pt.plate_number) AS plate_number,
+
+    ptb.pickup_address,
+    DATE_FORMAT(ptb.pickup_date, '%Y-%m-%d') AS pickup_date,
+    TIME_FORMAT(ptb.pickup_time, '%H:%i') AS pickup_time
+
+  FROM bookings b
+  LEFT JOIN customers c ON b.customer_id = c.id
+  LEFT JOIN schedules s ON b.schedule_id = s.id
+  LEFT JOIN routes r ON s.route_id = r.id
+  LEFT JOIN transports t ON s.transport_id = t.id
+  LEFT JOIN private_trip_bookings ptb ON ptb.booking_id = b.id
+  LEFT JOIN private_trip_cities pc ON ptb.city_id = pc.id
+  LEFT JOIN transports pt ON ptb.transport_id = pt.id
+`;
+
 export class BookingModel {
-  // Mengambil semua booking beserta informasi pelanggan,
-  // jadwal, rute, dan armada.
+  // Mengambil semua booking (reguler dan privat) beserta informasi
+  // pelanggan, jadwal, rute, dan armada.
   static async getAll() {
-    const [rows] = await pool.query(`
-      SELECT
-        b.id,
-        b.booking_code,
-        b.customer_id,
-        b.schedule_id,
-        b.booking_datetime,
-        b.passenger_count,
-        b.ticket_price,
-        b.subtotal,
-        b.discount_amount,
-        b.total_amount,
-        b.booking_status,
-        b.notes,
-
-        c.name AS customer_name,
-        c.email AS customer_email,
-        c.phone AS customer_phone,
-
-        s.schedule_code,
-        s.departure_datetime,
-        s.arrival_datetime,
-
-        r.origin_city,
-        r.destination_city,
-
-        t.vehicle_name,
-        t.vehicle_type,
-        t.plate_number
-
-      FROM bookings b
-      LEFT JOIN customers c ON b.customer_id = c.id
-      LEFT JOIN schedules s ON b.schedule_id = s.id
-      LEFT JOIN routes r ON s.route_id = r.id
-      LEFT JOIN transports t ON s.transport_id = t.id
-
-      ORDER BY b.id DESC
-    `);
+    const [rows] = await pool.query(`${BOOKING_SELECT} ORDER BY b.id DESC`);
 
     return rows;
   }
 
   // Mengambil detail berdasarkan kode booking.
   static async getByBookingCode(bookingCode: string) {
-    const [rows]: any = await pool.query(`
-      SELECT
-        b.id,
-        b.booking_code,
-        b.customer_id,
-        b.schedule_id,
-        b.booking_datetime,
-        b.passenger_count,
-        b.ticket_price,
-        b.subtotal,
-        b.discount_amount,
-        b.total_amount,
-        b.booking_status,
-        b.notes,
-
-        c.name AS customer_name,
-        c.email AS customer_email,
-        c.phone AS customer_phone,
-
-        s.schedule_code,
-        s.departure_datetime,
-        s.arrival_datetime,
-
-        r.origin_city,
-        r.destination_city,
-
-        t.vehicle_name,
-        t.vehicle_type,
-        t.plate_number
-
-      FROM bookings b
-      LEFT JOIN customers c ON b.customer_id = c.id
-      LEFT JOIN schedules s ON b.schedule_id = s.id
-      LEFT JOIN routes r ON s.route_id = r.id
-      LEFT JOIN transports t ON s.transport_id = t.id
-
-      WHERE b.booking_code = ?
-      LIMIT 1
-    `, [bookingCode]);
+    const [rows]: any = await pool.query(
+      `${BOOKING_SELECT} WHERE b.booking_code = ? LIMIT 1`,
+      [bookingCode]
+    );
 
     return rows.length ? rows[0] : null;
   }

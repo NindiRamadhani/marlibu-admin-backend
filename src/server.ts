@@ -1,4 +1,3 @@
-
 import 'dotenv/config';
 
 import express from 'express';
@@ -24,6 +23,10 @@ import scheduleRoutes from './routes/scheduleRoutes';
 import mobileProfileRoutes from './routes/mobileProfileRoutes';
 import { authMiddleware } from './middlewares/authMiddleware';
 import { authorizeRoles } from './middlewares/roleMiddleware';
+
+// Privat trip
+import privateTripRoutes from './routes/privateTripRoutes';
+import mobilePrivateTripRoutes from './routes/mobilePrivateTripRoutes';
 
 const app = express();
 
@@ -73,12 +76,23 @@ app.use('/api/settings', settingRoutes);
 app.use('/api/transports', transportRoutes);
 app.use('/api/schedules', scheduleRoutes);
 
+// Privat trip (admin)
+app.use('/api/private-trips', privateTripRoutes);
+
 // <-- BARU: route khusus user aplikasi mobile (hanya role 'user')
 app.use(
   '/api/mobile/profile',
   authMiddleware,
   authorizeRoles('user'),
   mobileProfileRoutes
+);
+
+// Privat trip (mobile)
+app.use(
+  '/api/mobile/private-trips',
+  authMiddleware,
+  authorizeRoles('user'),
+  mobilePrivateTripRoutes
 );
 
 // Health Check
