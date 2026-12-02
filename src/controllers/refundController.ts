@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import pool from '../config/db';
 import { RefundModel } from '../models/refundModel';
+import { NotificationModel } from '../models/notificationModel';
 
 // Mengambil semua data refund (GET - Web Admin)
 export const getAllRefunds = async (req: Request, res: Response) => {
@@ -145,13 +146,84 @@ export const createMobileRefund = async (req: Request, res: Response): Promise<v
   }
 };
 
+// Membuat notifikasi untuk pemilik booking saat status refund berubah.
+// Status yang tidak dikenal diabaikan (tidak ada notifikasi).
+const notifyRefundStatus = async (
+  refundId: number,
+  status: string,
+  adminNote?: string | null
+): Promise<void> => {
+  const [rows]: any = await pool.query(
+    `SELECT r.refund_amount, b.booking_code, cu.user_id
+     FROM refunds r
+     JOIN bookings b ON b.id = r.booking_id
+     JOIN customers cu ON cu.id = b.customer_id
+     WHERE r.id = ?
+     LIMIT 1`,
+    [refundId]
+  );
+
+  // Tidak ada pemilik akun (misalnya pelanggan dibuat admin tanpa akun mobile)
+  if (!rows.length || !rows[0].user_id) return;
+
+  const { refund_amount, booking_code, user_id } = rows[0];
+  const nominal = `Rp ${Number(refund_amount).toLocaleString('id-ID')}`;
+  const catatan = adminNote ? ` Catatan admin: ${adminNote}` : '';
+
+  let title = '';
+  let message = '';
+
+  switch (status) {
+    case 'approved':
+      title = 'Refund Disetujui';
+      message = `Pengajuan refund untuk booking ${booking_code} telah disetujui. Dana sebesar ${nominal} akan dikembalikan ke rekening Anda.${catatan}`;
+      break;
+    case 'rejected':
+      title = 'Refund Ditolak';
+      message = `Pengajuan refund untuk booking ${booking_code} tidak dapat disetujui.${catatan}`;
+      break;
+    case 'processed':
+      title = 'Dana Refund Telah Dikirim';
+      message = `Dana refund sebesar ${nominal} untuk booking ${booking_code} sudah diproses ke rekening Anda.${catatan}`;
+      break;
+    default:
+      return;
+  }
+
+  await NotificationModel.create({
+    user_id: Number(user_id),
+    category: 'Informasi',
+    title,
+    message,
+    action: null, // tanpa tombol "Lihat detail"
+    ref_type: 'refund',
+    ref_id: refundId,
+  });
+};
+
 // Memperbarui status refund (PUT /:id - Web Admin)
 export const updateRefundStatus = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { status, admin_note } = req.body;
 
+    // Status sebelum diubah, supaya notifikasi tidak dobel kalau status yang sama disimpan ulang
+    const [before]: any = await pool.query(
+      'SELECT status FROM refunds WHERE id = ? LIMIT 1',
+      [Number(id)]
+    );
+    const previousStatus = before.length ? String(before[0].status) : null;
+
     const result = await RefundModel.updateStatus(Number(id), status, admin_note);
+
+    // Kegagalan notifikasi tidak boleh menggagalkan persetujuan refund
+    if (previousStatus !== null && previousStatus !== String(status)) {
+      try {
+        await notifyRefundStatus(Number(id), String(status), admin_note);
+      } catch (notifError) {
+        console.error('Gagal membuat notifikasi refund:', notifError);
+      }
+    }
 
     res.json({
       success: true,

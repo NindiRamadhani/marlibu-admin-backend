@@ -28,6 +28,9 @@ import { authorizeRoles } from './middlewares/roleMiddleware';
 import privateTripRoutes from './routes/privateTripRoutes';
 import mobilePrivateTripRoutes from './routes/mobilePrivateTripRoutes';
 
+// <-- BARU (notifikasi)
+import notificationRoutes from './routes/notificationRoutes';
+
 const app = express();
 
 // <-- BARU: daftar origin yang diizinkan (admin frontend + Flutter web saat development)
@@ -94,6 +97,9 @@ app.use(
   authorizeRoles('user'),
   mobilePrivateTripRoutes
 );
+
+// <-- BARU (notifikasi): pemeriksaan token sudah ada di dalam notificationRoutes
+app.use('/api/notifications', notificationRoutes);
 
 // Health Check
 app.get('/api/health', (_req, res) => {
