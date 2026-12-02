@@ -7,12 +7,16 @@ import {
   getMyBookings,
 } from '../controllers/mobilePrivateTripController';
 
+import { authMiddleware } from '../middlewares/authMiddleware';
+
 const router = Router();
 
-// Dipasang di server.ts dengan authMiddleware + authorizeRoles('user')
+// Endpoint yang bisa diakses tanpa login
 router.get('/cities', getCities);
 router.get('/units', getUnits);
-router.post('/bookings', createBooking);
-router.get('/bookings', getMyBookings);
+
+// Endpoint yang membutuhkan login
+router.post('/bookings', authMiddleware, createBooking);
+router.get('/bookings', authMiddleware, getMyBookings);
 
 export default router;
