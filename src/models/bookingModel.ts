@@ -1,3 +1,4 @@
+
 import pool from '../config/db';
 
 export interface CreateBookingInput {
@@ -14,7 +15,8 @@ export interface CreateBookingInput {
   notes?: string | null;
 }
 
-// Query dasar: mendukung booking reguler (lewat jadwal) dan privat trip
+// Query dasar: mendukung booking reguler dan private trip,
+// sekaligus mengambil informasi pembayaran terbaru.
 const BOOKING_SELECT = `
   SELECT
     b.id,
@@ -48,7 +50,13 @@ const BOOKING_SELECT = `
 
     ptb.pickup_address,
     DATE_FORMAT(ptb.pickup_date, '%Y-%m-%d') AS pickup_date,
-    TIME_FORMAT(ptb.pickup_time, '%H:%i') AS pickup_time
+    TIME_FORMAT(ptb.pickup_time, '%H:%i') AS pickup_time,
+
+    p.id AS payment_id,
+    p.payment_code,
+    p.payment_method,
+    p.amount AS payment_amount,
+    p.status AS payment_status
 
   FROM bookings b
   LEFT JOIN customers c ON b.customer_id = c.id
@@ -58,18 +66,29 @@ const BOOKING_SELECT = `
   LEFT JOIN private_trip_bookings ptb ON ptb.booking_id = b.id
   LEFT JOIN private_trip_cities pc ON ptb.city_id = pc.id
   LEFT JOIN transports pt ON ptb.transport_id = pt.id
+
+  LEFT JOIN payments p
+    ON p.id = (
+      SELECT p2.id
+      FROM payments p2
+      WHERE p2.booking_id = b.id
+      ORDER BY p2.id DESC
+      LIMIT 1
+    )
 `;
 
 export class BookingModel {
-  // Mengambil semua booking (reguler dan privat) beserta informasi
-  // pelanggan, jadwal, rute, dan armada.
+  // Mengambil semua booking reguler dan private trip.
+  // Termasuk informasi pelanggan, jadwal, armada, dan pembayaran terbaru.
   static async getAll() {
-    const [rows] = await pool.query(`${BOOKING_SELECT} ORDER BY b.id DESC`);
+    const [rows] = await pool.query(
+      `${BOOKING_SELECT} ORDER BY b.id DESC`
+    );
 
     return rows;
   }
 
-  // Mengambil detail berdasarkan kode booking.
+  // Mengambil detail booking berdasarkan kode booking.
   static async getByBookingCode(bookingCode: string) {
     const [rows]: any = await pool.query(
       `${BOOKING_SELECT} WHERE b.booking_code = ? LIMIT 1`,
@@ -79,7 +98,7 @@ export class BookingModel {
     return rows.length ? rows[0] : null;
   }
 
-  // Menambahkan data booking baru beserta data awal pembayaran.
+  // Menambahkan booking baru beserta pembayaran awal.
   static async create(data: CreateBookingInput) {
     const connection = await pool.getConnection();
 
@@ -117,7 +136,6 @@ export class BookingModel {
         ]
       );
 
-      // Sesuaikan payment_method dengan pilihan ENUM di tabel `payments` kamu
       const paymentCode = `PAY-${data.booking_code}-${result.insertId}`;
 
       await connection.query(
@@ -130,10 +148,17 @@ export class BookingModel {
           status
         ) VALUES (?, ?, ?, ?, ?)
         `,
-        [paymentCode, result.insertId, 'bank_transfer', data.total_amount, 'pending']
+        [
+          paymentCode,
+          result.insertId,
+          'bank_transfer',
+          data.total_amount,
+          'pending'
+        ]
       );
 
       await connection.commit();
+
       return await this.getByBookingCode(data.booking_code);
     } catch (error) {
       await connection.rollback();
@@ -143,7 +168,7 @@ export class BookingModel {
     }
   }
 
-  // Mengubah status berdasarkan kode booking.
+  // Mengubah status booking berdasarkan kode booking.
   static async updateStatus(
     bookingCode: string,
     status: string
