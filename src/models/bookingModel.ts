@@ -16,7 +16,7 @@ export interface CreateBookingInput {
 
 export class BookingModel {
   // Mengambil semua booking beserta informasi pelanggan,
-  // jadwal, rute, dan armada.
+  // jadwal, rute, armada, dan pembayaran terbaru.
   static async getAll() {
     const [rows] = await pool.query(`
       SELECT
@@ -46,13 +46,27 @@ export class BookingModel {
 
         t.vehicle_name,
         t.vehicle_type,
-        t.plate_number
+        t.plate_number,
+
+        p.id AS payment_id,
+        p.payment_code,
+        p.payment_method,
+        p.amount AS payment_amount,
+        p.status AS payment_status
 
       FROM bookings b
       LEFT JOIN customers c ON b.customer_id = c.id
       LEFT JOIN schedules s ON b.schedule_id = s.id
       LEFT JOIN routes r ON s.route_id = r.id
       LEFT JOIN transports t ON s.transport_id = t.id
+      LEFT JOIN payments p
+        ON p.id = (
+          SELECT p2.id
+          FROM payments p2
+          WHERE p2.booking_id = b.id
+          ORDER BY p2.id DESC
+          LIMIT 1
+        )
 
       ORDER BY b.id DESC
     `);
@@ -60,9 +74,10 @@ export class BookingModel {
     return rows;
   }
 
-  // Mengambil detail berdasarkan kode booking.
+  // Mengambil detail berdasarkan kode booking beserta info pembayaran terbaru.
   static async getByBookingCode(bookingCode: string) {
-    const [rows]: any = await pool.query(`
+    const [rows]: any = await pool.query(
+      `
       SELECT
         b.id,
         b.booking_code,
@@ -90,17 +105,33 @@ export class BookingModel {
 
         t.vehicle_name,
         t.vehicle_type,
-        t.plate_number
+        t.plate_number,
+
+        p.id AS payment_id,
+        p.payment_code,
+        p.payment_method,
+        p.amount AS payment_amount,
+        p.status AS payment_status
 
       FROM bookings b
       LEFT JOIN customers c ON b.customer_id = c.id
       LEFT JOIN schedules s ON b.schedule_id = s.id
       LEFT JOIN routes r ON s.route_id = r.id
       LEFT JOIN transports t ON s.transport_id = t.id
+      LEFT JOIN payments p
+        ON p.id = (
+          SELECT p2.id
+          FROM payments p2
+          WHERE p2.booking_id = b.id
+          ORDER BY p2.id DESC
+          LIMIT 1
+        )
 
       WHERE b.booking_code = ?
       LIMIT 1
-    `, [bookingCode]);
+    `,
+      [bookingCode]
+    );
 
     return rows.length ? rows[0] : null;
   }
