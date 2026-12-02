@@ -1,10 +1,17 @@
 import { Router } from 'express';
-import { getAllRefunds, createRefund, updateRefundStatus } from '../controllers/refundController';
+import {
+  getAllRefunds,
+  createRefund,
+  createMobileRefund,
+  updateRefundStatus,
+} from '../controllers/refundController';
+import { authMiddleware } from '../middlewares/authMiddleware';
 
 const router = Router();
 
 router.get('/', getAllRefunds);
 router.post('/', createRefund);
-router.put('/:id', updateRefundStatus); // <-- TAMBAHKAN RUTE PUT INI
+router.post('/mobile', authMiddleware, createMobileRefund);
+router.put('/:id', updateRefundStatus);
 
 export default router;

@@ -1,4 +1,3 @@
-
 import { Request, Response } from 'express';
 
 import {
@@ -51,6 +50,16 @@ const validateTransport = (body: any): string | null => {
     return 'Kapasitas harus berupa angka lebih dari 0';
   }
 
+  if (
+    body.private_trip_surcharge !== undefined &&
+    body.private_trip_surcharge !== null &&
+    body.private_trip_surcharge !== '' &&
+    (!Number.isFinite(Number(body.private_trip_surcharge)) ||
+      Number(body.private_trip_surcharge) < 0)
+  ) {
+    return 'Tambahan harga privat trip harus berupa angka 0 atau lebih';
+  }
+
   const status = body.status ?? 'available';
 
   if (!allowedStatuses.includes(status)) {
@@ -83,6 +92,12 @@ const prepareTransportData = (body: any): TransportInput => ({
   vehicle_type: body.vehicle_type.trim(),
   plate_number: body.plate_number.trim().toUpperCase(),
   capacity: Number(body.capacity),
+  private_trip_surcharge:
+    body.private_trip_surcharge === undefined ||
+    body.private_trip_surcharge === null ||
+    body.private_trip_surcharge === ''
+      ? null
+      : Number(body.private_trip_surcharge),
   facilities: body.facilities?.trim() || null,
   description: body.description?.trim() || null,
   image_url: body.image_url?.trim() || null,
@@ -308,7 +323,7 @@ export const deleteTransport = async (
       res.status(409).json({
         success: false,
         message:
-          'Transportasi tidak dapat dihapus karena masih digunakan oleh jadwal perjalanan.',
+          'Transportasi tidak dapat dihapus karena masih digunakan oleh jadwal perjalanan atau booking privat trip.',
       });
       return;
     }

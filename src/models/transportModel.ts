@@ -1,4 +1,3 @@
-
 import { ResultSetHeader, RowDataPacket } from 'mysql2';
 import pool from '../config/db';
 
@@ -15,6 +14,7 @@ export interface Transport extends RowDataPacket {
   vehicle_type: string;
   plate_number: string;
   capacity: number;
+  private_trip_surcharge: number | string;
   facilities: string | null;
   description: string | null;
   image_url: string | null;
@@ -29,6 +29,7 @@ export interface TransportInput {
   vehicle_type: string;
   plate_number: string;
   capacity: number;
+  private_trip_surcharge?: number | null;
   facilities: string | null;
   description: string | null;
   image_url: string | null;
@@ -64,17 +65,19 @@ export class TransportModel {
         vehicle_type,
         plate_number,
         capacity,
+        private_trip_surcharge,
         facilities,
         description,
         image_url,
         status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         data.transport_code,
         data.vehicle_name,
         data.vehicle_type,
         data.plate_number,
         data.capacity,
+        data.private_trip_surcharge ?? 0,
         data.facilities,
         data.description,
         data.image_url,
@@ -97,6 +100,7 @@ export class TransportModel {
         vehicle_type = ?,
         plate_number = ?,
         capacity = ?,
+        private_trip_surcharge = COALESCE(?, private_trip_surcharge),
         facilities = ?,
         description = ?,
         image_url = ?,
@@ -108,6 +112,7 @@ export class TransportModel {
         data.vehicle_type,
         data.plate_number,
         data.capacity,
+        data.private_trip_surcharge ?? null,
         data.facilities,
         data.description,
         data.image_url,

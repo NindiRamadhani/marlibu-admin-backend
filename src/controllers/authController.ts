@@ -3,13 +3,14 @@ import pool from '../config/db';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { OAuth2Client } from 'google-auth-library';
-import { randomBytes } from 'crypto';
+import { randomBytes, randomInt } from 'crypto';
+import { sendOtpEmail } from '../config/mailer';
 
 const googleClient = new OAuth2Client(
   process.env.GOOGLE_CLIENT_ID
 );
 
-// LOGIN EMAIL DAN PASSWORD
+// LOGIN EMAIL DAN PASSWORD (WEB ADMIN)
 export const login = async (
   req: Request,
   res: Response
@@ -123,7 +124,7 @@ export const login = async (
 };
 
 
-// GOOGLE LOGIN
+// GOOGLE LOGIN (WEB ADMIN)
 export const googleLogin = async (
   req: Request,
   res: Response
@@ -525,5 +526,421 @@ export const mobileLogin = async (
   } catch (error) {
     console.error('Mobile login error:', error);
     res.status(500).json({ success: false, message: 'Terjadi kesalahan server.' });
+  }
+};
+
+// GOOGLE LOGIN USER MOBILE (otomatis daftar dengan role = 'user')
+export const mobileGoogleLogin = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  const conn = await pool.getConnection();
+
+  try {
+    const { idToken } = req.body;
+
+    if (!idToken) {
+      res.status(400).json({
+        success: false,
+        message: 'Google ID token wajib dikirim.',
+      });
+      return;
+    }
+
+    const clientId = process.env.GOOGLE_CLIENT_ID;
+    const secret = process.env.JWT_SECRET;
+
+    if (!clientId || !secret) {
+      res.status(500).json({
+        success: false,
+        message: 'Konfigurasi Google atau JWT belum tersedia.',
+      });
+      return;
+    }
+
+    const ticket = await googleClient.verifyIdToken({
+      idToken,
+      audience: clientId,
+    });
+
+    const payload = ticket.getPayload();
+
+    if (!payload || !payload.email || payload.email_verified !== true) {
+      res.status(401).json({
+        success: false,
+        message: 'Identitas Google tidak valid atau belum terverifikasi.',
+      });
+      return;
+    }
+
+    const email = payload.email.trim().toLowerCase();
+    const emailLocalPart = email.split('@')[0] ?? 'user';
+    const googleName = payload.name?.trim() || emailLocalPart;
+    const avatarUrl: string | null = payload.picture ?? null;
+
+    await conn.beginTransaction();
+
+    const [rows]: any = await conn.query(
+      'SELECT * FROM users WHERE LOWER(email) = ? LIMIT 1 FOR UPDATE',
+      [email]
+    );
+
+    let user: any;
+
+    if (rows.length > 0) {
+      user = rows[0];
+
+      if (Number(user.is_active) !== 1) {
+        await conn.rollback();
+        res.status(403).json({
+          success: false,
+          message: 'Akun tidak aktif.',
+        });
+        return;
+      }
+
+      if (user.role !== 'user') {
+        await conn.rollback();
+        res.status(403).json({
+          success: false,
+          message: 'Email ini terdaftar sebagai admin. Gunakan halaman Web Admin.',
+        });
+        return;
+      }
+
+      await conn.query(
+        `UPDATE users
+         SET last_login_at = NOW(),
+             email_verified_at = COALESCE(email_verified_at, NOW()),
+             avatar_url = COALESCE(avatar_url, ?)
+         WHERE id = ?`,
+        [avatarUrl, user.id]
+      );
+    } else {
+      const baseUsername: string =
+        emailLocalPart.replace(/[^a-z0-9._]/g, '').slice(0, 20) || 'user';
+      const candidateUsername: string = `${baseUsername}_${randomBytes(2).toString('hex')}`;
+
+      const [userResult]: any = await conn.query(
+        `INSERT INTO users (name, username, email, avatar_url, role, is_active, email_verified_at, last_login_at)
+         VALUES (?, ?, ?, ?, 'user', 1, NOW(), NOW())`,
+        [googleName, candidateUsername, email, avatarUrl]
+      );
+
+      const newUserId = Number(userResult.insertId);
+
+      const [custRows]: any = await conn.query(
+        'SELECT id FROM customers WHERE LOWER(email) = ? AND user_id IS NULL LIMIT 1 FOR UPDATE',
+        [email]
+      );
+
+      if (custRows.length) {
+        await conn.query(
+          'UPDATE customers SET user_id = ?, name = ? WHERE id = ?',
+          [newUserId, googleName, custRows[0].id]
+        );
+      } else {
+        const customerCode = `CUST-${Date.now()}-${randomBytes(3).toString('hex')}`;
+        await conn.query(
+          `INSERT INTO customers (user_id, customer_code, name, email, phone)
+           VALUES (?, ?, ?, ?, '')`,
+          [newUserId, customerCode, googleName, email]
+        );
+      }
+
+      user = {
+        id: newUserId,
+        name: googleName,
+        username: candidateUsername,
+        email,
+        phone: null,
+        avatar_url: avatarUrl,
+        role: 'user',
+      };
+    }
+
+    await conn.commit();
+
+    const token = signUserToken({
+      id: user.id,
+      email: user.email,
+      role: user.role,
+    });
+
+    if (!token) {
+      res.status(500).json({
+        success: false,
+        message: 'JWT_SECRET belum dikonfigurasi.',
+      });
+      return;
+    }
+
+    res.status(200).json({
+      success: true,
+      message: 'Login Google berhasil.',
+      token,
+      user: {
+        id: user.id,
+        name: user.name,
+        username: user.username ?? null,
+        email: user.email,
+        phone: user.phone ?? null,
+        avatar_url: user.avatar_url ?? avatarUrl,
+        role: user.role,
+      },
+    });
+  } catch (error) {
+    await conn.rollback().catch(() => undefined);
+    console.error('Mobile Google Login error:', error);
+    res.status(401).json({
+      success: false,
+      message: 'Verifikasi Google gagal.',
+    });
+  } finally {
+    conn.release();
+  }
+};
+
+
+// ======================================================
+// LUPA KATA SANDI & OTP (APLIKASI MOBILE - role = 'user')
+// ======================================================
+
+// 1. KIRIM OTP 4 DIGIT KE EMAIL TERDAFTAR
+export const mobileForgotPassword = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const email = String(req.body.email ?? '').trim().toLowerCase();
+
+    if (!email || !EMAIL_REGEX.test(email)) {
+      res.status(400).json({
+        success: false,
+        message: 'Alamat email tidak valid.',
+      });
+      return;
+    }
+
+    const [rows]: any = await pool.query(
+      'SELECT id, name, email, role, is_active FROM users WHERE LOWER(email) = ? LIMIT 1',
+      [email]
+    );
+
+    if (!rows.length) {
+      res.status(404).json({
+        success: false,
+        message: 'Email tidak terdaftar pada aplikasi.',
+      });
+      return;
+    }
+
+    const user = rows[0];
+
+    if (user.role !== 'user') {
+      res.status(403).json({
+        success: false,
+        message: 'Reset password mobile hanya untuk akun pengguna.',
+      });
+      return;
+    }
+
+    if (Number(user.is_active) !== 1) {
+      res.status(403).json({
+        success: false,
+        message: 'Akun tidak aktif.',
+      });
+      return;
+    }
+
+    // OTP 4 digit (1000-9999), acak aman secara kriptografi
+    const otpCode = String(randomInt(1000, 10000));
+
+    await pool.query('DELETE FROM password_resets WHERE email = ?', [email]);
+
+    await pool.query(
+      `INSERT INTO password_resets (email, otp_code, expires_at)
+       VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 5 MINUTE))`,
+      [email, otpCode]
+    );
+
+    // Kirim OTP ke email pengguna
+    try {
+      await sendOtpEmail(email, otpCode);
+    } catch (mailError) {
+      console.error('Gagal kirim email OTP:', mailError);
+
+      // OTP tidak sampai ke pengguna, jadi hapus supaya tidak menggantung
+      await pool
+        .query('DELETE FROM password_resets WHERE email = ?', [email])
+        .catch(() => undefined);
+
+      res.status(500).json({
+        success: false,
+        message: 'Gagal mengirim email OTP. Coba lagi beberapa saat.',
+      });
+      return;
+    }
+
+    // Log OTP hanya untuk development (tidak di production)
+    if (process.env.NODE_ENV !== 'production') {
+      console.log(`[OTP RESET PASSWORD] Email: ${email} | Kode OTP: ${otpCode}`);
+    }
+
+    res.status(200).json({
+      success: true,
+      message: 'Kode OTP telah dikirim ke email Anda.',
+    });
+  } catch (error) {
+    console.error('Forgot password error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Terjadi kesalahan server saat mengirim OTP.',
+    });
+  }
+};
+
+// 2. VERIFIKASI KODE OTP 4 DIGIT
+export const mobileVerifyOtp = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const email = String(req.body.email ?? '').trim().toLowerCase();
+    const otp = String(req.body.otp ?? '').trim();
+
+    if (!email || !otp) {
+      res.status(400).json({
+        success: false,
+        message: 'Email dan kode OTP wajib diisi.',
+      });
+      return;
+    }
+
+    const [rows]: any = await pool.query(
+      `SELECT id, otp_code, expires_at
+       FROM password_resets
+       WHERE email = ?
+       ORDER BY id DESC
+       LIMIT 1`,
+      [email]
+    );
+
+    if (!rows.length) {
+      res.status(400).json({
+        success: false,
+        message: 'Permintaan OTP tidak ditemukan. Silakan kirim ulang kode.',
+      });
+      return;
+    }
+
+    const record = rows[0];
+
+    if (new Date(record.expires_at).getTime() < Date.now()) {
+      res.status(400).json({
+        success: false,
+        message: 'Kode OTP sudah kedaluwarsa. Silakan kirim ulang.',
+      });
+      return;
+    }
+
+    if (String(record.otp_code) !== otp) {
+      res.status(400).json({
+        success: false,
+        message: 'Kode OTP tidak sesuai.',
+      });
+      return;
+    }
+
+    const resetToken = randomBytes(24).toString('hex');
+
+    await pool.query(
+      'UPDATE password_resets SET reset_token = ?, verified_at = NOW() WHERE id = ?',
+      [resetToken, record.id]
+    );
+
+    res.status(200).json({
+      success: true,
+      message: 'OTP terverifikasi.',
+      resetToken,
+    });
+  } catch (error) {
+    console.error('Verify OTP error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Terjadi kesalahan server saat memverifikasi OTP.',
+    });
+  }
+};
+
+// 3. SIMPAN KATA SANDI BARU
+export const mobileResetPassword = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const email = String(req.body.email ?? '').trim().toLowerCase();
+    const resetToken = String(req.body.resetToken ?? '').trim();
+    const newPassword = String(req.body.newPassword ?? '');
+
+    if (!email || !resetToken || !newPassword) {
+      res.status(400).json({
+        success: false,
+        message: 'Data reset password tidak lengkap.',
+      });
+      return;
+    }
+
+    if (newPassword.length < 8) {
+      res.status(400).json({
+        success: false,
+        message: 'Kata sandi minimal 8 karakter.',
+      });
+      return;
+    }
+
+    const [rows]: any = await pool.query(
+      `SELECT id, expires_at, verified_at
+       FROM password_resets
+       WHERE email = ? AND reset_token = ?
+       LIMIT 1`,
+      [email, resetToken]
+    );
+
+    if (!rows.length || !rows[0].verified_at) {
+      res.status(400).json({
+        success: false,
+        message: 'Sesi reset kata sandi tidak valid. Ulangi dari awal.',
+      });
+      return;
+    }
+
+    if (new Date(rows[0].expires_at).getTime() < Date.now()) {
+      res.status(400).json({
+        success: false,
+        message: 'Sesi reset kata sandi telah habis. Ulangi dari awal.',
+      });
+      return;
+    }
+
+    const passwordHash = await bcrypt.hash(newPassword, 10);
+
+    await pool.query(
+      "UPDATE users SET password_hash = ? WHERE LOWER(email) = ? AND role = 'user'",
+      [passwordHash, email]
+    );
+
+    await pool.query('DELETE FROM password_resets WHERE email = ?', [email]);
+
+    res.status(200).json({
+      success: true,
+      message: 'Kata sandi berhasil diperbarui.',
+    });
+  } catch (error) {
+    console.error('Reset password error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Terjadi kesalahan server saat mengubah kata sandi.',
+    });
   }
 };

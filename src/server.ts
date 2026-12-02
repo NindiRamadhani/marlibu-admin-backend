@@ -24,6 +24,13 @@ import mobileProfileRoutes from './routes/mobileProfileRoutes';
 import { authMiddleware } from './middlewares/authMiddleware';
 import { authorizeRoles } from './middlewares/roleMiddleware';
 
+// Privat trip
+import privateTripRoutes from './routes/privateTripRoutes';
+import mobilePrivateTripRoutes from './routes/mobilePrivateTripRoutes';
+
+// <-- BARU (notifikasi)
+import notificationRoutes from './routes/notificationRoutes';
+
 const app = express();
 
 // <-- BARU: daftar origin yang diizinkan (admin frontend + Flutter web saat development)
@@ -72,6 +79,9 @@ app.use('/api/settings', settingRoutes);
 app.use('/api/transports', transportRoutes);
 app.use('/api/schedules', scheduleRoutes);
 
+// Privat trip (admin)
+app.use('/api/private-trips', privateTripRoutes);
+
 // <-- BARU: route khusus user aplikasi mobile (hanya role 'user')
 app.use(
   '/api/mobile/profile',
@@ -79,6 +89,17 @@ app.use(
   authorizeRoles('user'),
   mobileProfileRoutes
 );
+
+// Privat trip (mobile)
+app.use(
+  '/api/mobile/private-trips',
+  authMiddleware,
+  authorizeRoles('user'),
+  mobilePrivateTripRoutes
+);
+
+// <-- BARU (notifikasi): pemeriksaan token sudah ada di dalam notificationRoutes
+app.use('/api/notifications', notificationRoutes);
 
 // Health Check
 app.get('/api/health', (_req, res) => {
