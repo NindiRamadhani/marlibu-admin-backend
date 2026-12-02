@@ -61,18 +61,121 @@ const BOOKING_SELECT = `
 `;
 
 export class BookingModel {
-  // Mengambil semua booking (reguler dan privat) beserta informasi
-  // pelanggan, jadwal, rute, dan armada.
+  // Mengambil semua booking beserta informasi pelanggan,
+  // jadwal, rute, armada, dan pembayaran terbaru.
   static async getAll() {
-    const [rows] = await pool.query(`${BOOKING_SELECT} ORDER BY b.id DESC`);
+    const [rows] = await pool.query(`
+      SELECT
+        b.id,
+        b.booking_code,
+        b.customer_id,
+        b.schedule_id,
+        b.booking_datetime,
+        b.passenger_count,
+        b.ticket_price,
+        b.subtotal,
+        b.discount_amount,
+        b.total_amount,
+        b.booking_status,
+        b.notes,
+
+        c.name AS customer_name,
+        c.email AS customer_email,
+        c.phone AS customer_phone,
+
+        s.schedule_code,
+        s.departure_datetime,
+        s.arrival_datetime,
+
+        r.origin_city,
+        r.destination_city,
+
+        t.vehicle_name,
+        t.vehicle_type,
+        t.plate_number,
+
+        p.id AS payment_id,
+        p.payment_code,
+        p.payment_method,
+        p.amount AS payment_amount,
+        p.status AS payment_status
+
+      FROM bookings b
+      LEFT JOIN customers c ON b.customer_id = c.id
+      LEFT JOIN schedules s ON b.schedule_id = s.id
+      LEFT JOIN routes r ON s.route_id = r.id
+      LEFT JOIN transports t ON s.transport_id = t.id
+      LEFT JOIN payments p
+        ON p.id = (
+          SELECT p2.id
+          FROM payments p2
+          WHERE p2.booking_id = b.id
+          ORDER BY p2.id DESC
+          LIMIT 1
+        )
+
+      ORDER BY b.id DESC
+    `);
 
     return rows;
   }
 
-  // Mengambil detail berdasarkan kode booking.
+  // Mengambil detail berdasarkan kode booking beserta info pembayaran terbaru.
   static async getByBookingCode(bookingCode: string) {
     const [rows]: any = await pool.query(
-      `${BOOKING_SELECT} WHERE b.booking_code = ? LIMIT 1`,
+      `
+      SELECT
+        b.id,
+        b.booking_code,
+        b.customer_id,
+        b.schedule_id,
+        b.booking_datetime,
+        b.passenger_count,
+        b.ticket_price,
+        b.subtotal,
+        b.discount_amount,
+        b.total_amount,
+        b.booking_status,
+        b.notes,
+
+        c.name AS customer_name,
+        c.email AS customer_email,
+        c.phone AS customer_phone,
+
+        s.schedule_code,
+        s.departure_datetime,
+        s.arrival_datetime,
+
+        r.origin_city,
+        r.destination_city,
+
+        t.vehicle_name,
+        t.vehicle_type,
+        t.plate_number,
+
+        p.id AS payment_id,
+        p.payment_code,
+        p.payment_method,
+        p.amount AS payment_amount,
+        p.status AS payment_status
+
+      FROM bookings b
+      LEFT JOIN customers c ON b.customer_id = c.id
+      LEFT JOIN schedules s ON b.schedule_id = s.id
+      LEFT JOIN routes r ON s.route_id = r.id
+      LEFT JOIN transports t ON s.transport_id = t.id
+      LEFT JOIN payments p
+        ON p.id = (
+          SELECT p2.id
+          FROM payments p2
+          WHERE p2.booking_id = b.id
+          ORDER BY p2.id DESC
+          LIMIT 1
+        )
+
+      WHERE b.booking_code = ?
+      LIMIT 1
+    `,
       [bookingCode]
     );
 
