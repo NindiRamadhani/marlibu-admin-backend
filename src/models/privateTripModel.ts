@@ -1,6 +1,11 @@
+
 import { randomBytes } from 'crypto';
 import type { PoolConnection } from 'mysql2/promise';
 import pool from '../config/db';
+
+// ============================================================
+// INTERFACE
+// ============================================================
 
 export interface DestinationInput {
   destination_name: string;
@@ -25,18 +30,26 @@ export interface CreatePrivateBookingInput {
   passenger_count: number;
   pickup_address: string;
   pickup_maps_link: string | null;
-  pickup_date: string; // YYYY-MM-DD
-  pickup_time: string; // HH:mm
+  pickup_date: string;
+  pickup_time: string;
   contact_name: string;
   contact_phone: string;
   notes: string | null;
 }
+
+// ============================================================
+// HELPER
+// ============================================================
 
 const badRequest = (message: string) => {
   const err: any = new Error(message);
   err.status = 400;
   return err;
 };
+
+// ============================================================
+// QUERY DATA BOOKING PRIVATE TRIP
+// ============================================================
 
 const BOOKING_SELECT = `
   SELECT
@@ -47,20 +60,46 @@ const BOOKING_SELECT = `
     b.passenger_count,
     b.total_amount,
     b.notes,
+
+    c.customer_code,
     c.name AS customer_name,
     c.phone AS customer_phone,
+
     ptb.contact_name,
     ptb.contact_phone,
     ptb.pickup_address,
     ptb.pickup_maps_link,
+
     DATE_FORMAT(ptb.pickup_date, '%Y-%m-%d') AS pickup_date,
     TIME_FORMAT(ptb.pickup_time, '%H:%i') AS pickup_time,
+
+    pc.id AS city_id,
     pc.city_name,
+
+    (
+      SELECT GROUP_CONCAT(
+        d.destination_name
+        ORDER BY d.sort_order ASC, d.id ASC
+        SEPARATOR ', '
+      )
+      FROM private_trip_destinations d
+      WHERE d.city_id = ptb.city_id
+    ) AS destinations,
+
+    t.id AS transport_id,
     t.vehicle_name,
     t.vehicle_type,
     t.plate_number,
-    (SELECT p.status FROM payments p
-      WHERE p.booking_id = b.id ORDER BY p.id DESC LIMIT 1) AS payment_status
+    t.capacity,
+
+    (
+      SELECT p.status
+      FROM payments p
+      WHERE p.booking_id = b.id
+      ORDER BY p.id DESC
+      LIMIT 1
+    ) AS payment_status
+
   FROM private_trip_bookings ptb
   JOIN bookings b ON b.id = ptb.booking_id
   JOIN customers c ON c.id = b.customer_id
@@ -68,15 +107,29 @@ const BOOKING_SELECT = `
   JOIN transports t ON t.id = ptb.transport_id
 `;
 
+// ============================================================
+// PRIVATE TRIP MODEL
+// ============================================================
+
 export class PrivateTripModel {
+
+  // ==========================================================
+  // DESTINASI KOTA
+  // ==========================================================
+
   // Menempelkan daftar destinasi ke setiap kota
   private static async attachDestinations(cities: any[]) {
     if (!cities.length) return [];
 
-    const ids = cities.map((c) => c.id);
+    const ids = cities.map((city) => city.id);
 
     const [rows]: any = await pool.query(
-      `SELECT id, city_id, destination_name, description, sort_order
+      `SELECT
+         id,
+         city_id,
+         destination_name,
+         description,
+         sort_order
        FROM private_trip_destinations
        WHERE city_id IN (?)
        ORDER BY sort_order ASC, id ASC`,
@@ -88,11 +141,13 @@ export class PrivateTripModel {
       price: Number(city.price),
       duration_days: Number(city.duration_days ?? 1),
       destinations: rows.filter(
-        (d: any) => Number(d.city_id) === Number(city.id)
+        (destination: any) =>
+          Number(destination.city_id) === Number(city.id)
       ),
     }));
   }
 
+  // Mengganti daftar destinasi suatu kota
   private static async replaceDestinations(
     conn: PoolConnection,
     cityId: number,
@@ -108,19 +163,35 @@ export class PrivateTripModel {
     for (const item of list) {
       await conn.query(
         `INSERT INTO private_trip_destinations
-           (city_id, destination_name, description, sort_order)
+           (
+             city_id,
+             destination_name,
+             description,
+             sort_order
+           )
          VALUES (?, ?, ?, ?)`,
-        [cityId, item.destination_name, item.description, order]
+        [
+          cityId,
+          item.destination_name,
+          item.description,
+          order,
+        ]
       );
+
       order++;
     }
   }
 
-  // ===== KOTA (ADMIN + MOBILE) =====
+  // ==========================================================
+  // KOTA (ADMIN + MOBILE)
+  // ==========================================================
 
+  // Mengambil seluruh kota
+  // onlyActive = true berarti hanya kota aktif
   static async getCities(onlyActive = false) {
     const [rows]: any = await pool.query(
-      `SELECT * FROM private_trip_cities
+      `SELECT *
+       FROM private_trip_cities
        ${onlyActive ? "WHERE status = 'active'" : ''}
        ORDER BY city_name ASC`
     );
@@ -128,18 +199,24 @@ export class PrivateTripModel {
     return this.attachDestinations(rows);
   }
 
+  // Mengambil detail kota berdasarkan ID
   static async getCityById(id: number) {
     const [rows]: any = await pool.query(
-      'SELECT * FROM private_trip_cities WHERE id = ? LIMIT 1',
+      `SELECT *
+       FROM private_trip_cities
+       WHERE id = ?
+       LIMIT 1`,
       [id]
     );
 
     if (!rows.length) return null;
 
     const [city] = await this.attachDestinations(rows);
+
     return city;
   }
 
+  // Menambahkan kota baru
   static async createCity(data: CityInput): Promise<number> {
     const conn = await pool.getConnection();
 
@@ -148,7 +225,15 @@ export class PrivateTripModel {
 
       const [result]: any = await conn.query(
         `INSERT INTO private_trip_cities
-           (city_name, description, image_url, price, duration_days, facilities, status)
+           (
+             city_name,
+             description,
+             image_url,
+             price,
+             duration_days,
+             facilities,
+             status
+           )
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
         [
           data.city_name,
@@ -161,9 +246,14 @@ export class PrivateTripModel {
         ]
       );
 
-      await this.replaceDestinations(conn, result.insertId, data.destinations);
+      await this.replaceDestinations(
+        conn,
+        result.insertId,
+        data.destinations ?? []
+      );
 
       await conn.commit();
+
       return result.insertId;
     } catch (error) {
       await conn.rollback();
@@ -173,14 +263,19 @@ export class PrivateTripModel {
     }
   }
 
-  static async updateCity(id: number, data: CityInput): Promise<void> {
+  // Mengubah data kota
+  static async updateCity(
+    id: number,
+    data: CityInput
+  ): Promise<void> {
     const conn = await pool.getConnection();
 
     try {
       await conn.beginTransaction();
 
       await conn.query(
-        `UPDATE private_trip_cities SET
+        `UPDATE private_trip_cities
+         SET
            city_name = ?,
            description = ?,
            image_url = ?,
@@ -201,7 +296,11 @@ export class PrivateTripModel {
         ]
       );
 
-      await this.replaceDestinations(conn, id, data.destinations);
+      await this.replaceDestinations(
+        conn,
+        id,
+        data.destinations ?? []
+      );
 
       await conn.commit();
     } catch (error) {
@@ -212,102 +311,221 @@ export class PrivateTripModel {
     }
   }
 
+  // Menghapus kota
   static async deleteCity(id: number): Promise<void> {
-    await pool.query('DELETE FROM private_trip_cities WHERE id = ?', [id]);
+    await pool.query(
+      'DELETE FROM private_trip_cities WHERE id = ?',
+      [id]
+    );
   }
 
-  // ===== UNIT (MOBILE) =====
+  // ==========================================================
+  // UNIT KENDARAAN (MOBILE)
+  // ==========================================================
 
-  // Unit yang tersedia dan kapasitasnya cukup untuk jumlah penumpang
+  // Mengambil unit yang tersedia dan kapasitas mencukupi
   static async getAvailableUnits(passengers: number) {
     const [rows]: any = await pool.query(
       `SELECT
-         id, transport_code, vehicle_name, vehicle_type, plate_number,
-         capacity, facilities, description, image_url, private_trip_surcharge
+         id,
+         transport_code,
+         vehicle_name,
+         vehicle_type,
+         plate_number,
+         capacity,
+         facilities,
+         description,
+         image_url,
+         private_trip_surcharge
        FROM transports
-       WHERE status = 'available' AND capacity >= ?
+       WHERE status = 'available'
+         AND capacity >= ?
        ORDER BY capacity ASC, vehicle_name ASC`,
       [passengers]
     );
 
-    return rows.map((r: any) => ({
-      ...r,
-      private_trip_surcharge: Number(r.private_trip_surcharge),
+    return rows.map((unit: any) => ({
+      ...unit,
+      capacity: Number(unit.capacity),
+      private_trip_surcharge: Number(
+        unit.private_trip_surcharge
+      ),
     }));
   }
 
-  // ===== BOOKING =====
+  // ==========================================================
+  // BOOKING PRIVATE TRIP
+  // ==========================================================
 
-  private static async queryBookings(where: string, params: any[]) {
+  // Query data booking
+  private static async queryBookings(
+    where: string,
+    params: any[]
+  ) {
     const [rows]: any = await pool.query(
-      `${BOOKING_SELECT} ${where} ORDER BY b.id DESC`,
+      `${BOOKING_SELECT}
+       ${where}
+       ORDER BY b.id DESC`,
       params
     );
 
-    return rows.map((r: any) => ({
-      ...r,
-      total_amount: Number(r.total_amount),
+    return rows.map((booking: any) => ({
+      ...booking,
+      id: Number(booking.id),
+      city_id: Number(booking.city_id),
+      transport_id: Number(booking.transport_id),
+      total_amount: Number(booking.total_amount),
+      passenger_count: Number(booking.passenger_count),
+      capacity: Number(booking.capacity),
+      destinations: booking.destinations ?? '',
     }));
   }
 
+  // Mengambil seluruh pesanan Private Trip untuk Admin
   static async getAllBookings() {
     return this.queryBookings('', []);
   }
 
-  static async getBookingsByUser(userId: number) {
-    return this.queryBookings('WHERE c.user_id = ?', [userId]);
+  // ==========================================================
+  // DETAIL BOOKING BERDASARKAN KODE BOOKING
+  // ==========================================================
+
+  static async getBookingByCode(bookingCode: string) {
+    const rows = await this.queryBookings(
+      'WHERE b.booking_code = ? AND b.booking_type = ?',
+      [bookingCode, 'private']
+    );
+
+    return rows.length > 0 ? rows[0] : null;
   }
 
-  static async createBooking(input: CreatePrivateBookingInput) {
+  // Mengambil pesanan Private Trip berdasarkan user login
+  static async getBookingsByUser(userId: number) {
+    return this.queryBookings(
+      'WHERE c.user_id = ?',
+      [userId]
+    );
+  }
+
+  // ==========================================================
+  // MEMBUAT BOOKING PRIVATE TRIP
+  // ==========================================================
+
+  static async createBooking(
+    input: CreatePrivateBookingInput
+  ) {
     const conn = await pool.getConnection();
 
     try {
       await conn.beginTransaction();
 
-      // 1) Kota harus aktif
+      // ------------------------------------------------------
+      // 1. Pastikan kota tersedia dan aktif
+      // ------------------------------------------------------
+
       const [cityRows]: any = await conn.query(
-        "SELECT id, price FROM private_trip_cities WHERE id = ? AND status = 'active' LIMIT 1",
+        `SELECT id, price
+         FROM private_trip_cities
+         WHERE id = ?
+           AND status = 'active'
+         LIMIT 1`,
         [input.city_id]
       );
+
       if (!cityRows.length) {
-        throw badRequest('Kota privat trip tidak ditemukan atau tidak aktif.');
+        throw badRequest(
+          'Kota privat trip tidak ditemukan atau tidak aktif.'
+        );
       }
 
-      // 2) Unit harus tersedia dan muat untuk jumlah penumpang
+      // ------------------------------------------------------
+      // 2. Pastikan unit tersedia
+      // ------------------------------------------------------
+
       const [unitRows]: any = await conn.query(
-        "SELECT id, capacity, private_trip_surcharge FROM transports WHERE id = ? AND status = 'available' LIMIT 1",
+        `SELECT
+           id,
+           capacity,
+           private_trip_surcharge
+         FROM transports
+         WHERE id = ?
+           AND status = 'available'
+         LIMIT 1`,
         [input.transport_id]
       );
+
       if (!unitRows.length) {
-        throw badRequest('Unit transportasi tidak tersedia.');
-      }
-      if (Number(unitRows[0].capacity) < input.passenger_count) {
-        throw badRequest('Kapasitas unit tidak cukup untuk jumlah penumpang.');
+        throw badRequest(
+          'Unit transportasi tidak tersedia.'
+        );
       }
 
-      // 3) Harga = harga kota + tambahan harga unit
+      // ------------------------------------------------------
+      // 3. Pastikan kapasitas mencukupi
+      // ------------------------------------------------------
+
+      if (
+        Number(unitRows[0].capacity) <
+        input.passenger_count
+      ) {
+        throw badRequest(
+          'Kapasitas unit tidak cukup untuk jumlah penumpang.'
+        );
+      }
+
+      // ------------------------------------------------------
+      // 4. Hitung total harga
+      // ------------------------------------------------------
+
       const total =
-        Number(cityRows[0].price) + Number(unitRows[0].private_trip_surcharge);
+        Number(cityRows[0].price) +
+        Number(unitRows[0].private_trip_surcharge);
 
-      // 4) Cari customer dari user login, buat kalau belum ada
+      // ------------------------------------------------------
+      // 5. Cari customer berdasarkan user login
+      // ------------------------------------------------------
+
       let customerId: number;
 
       const [custRows]: any = await conn.query(
-        'SELECT id FROM customers WHERE user_id = ? LIMIT 1',
+        `SELECT id
+         FROM customers
+         WHERE user_id = ?
+         LIMIT 1`,
         [input.user_id]
       );
 
       if (custRows.length) {
         customerId = Number(custRows[0].id);
+
+        await conn.query(
+          `UPDATE customers
+           SET phone = ?
+           WHERE id = ?`,
+          [input.contact_phone, customerId]
+        );
       } else {
         const [userRows]: any = await conn.query(
-          'SELECT name, email FROM users WHERE id = ? LIMIT 1',
+          `SELECT name, email
+           FROM users
+           WHERE id = ?
+           LIMIT 1`,
           [input.user_id]
         );
-        if (!userRows.length) throw badRequest('Pengguna tidak ditemukan.');
+
+        if (!userRows.length) {
+          throw badRequest('Pengguna tidak ditemukan.');
+        }
 
         const [custResult]: any = await conn.query(
-          `INSERT INTO customers (user_id, customer_code, name, email, phone)
+          `INSERT INTO customers
+             (
+               user_id,
+               customer_code,
+               name,
+               email,
+               phone
+             )
            VALUES (?, ?, ?, ?, ?)`,
           [
             input.user_id,
@@ -317,21 +535,44 @@ export class PrivateTripModel {
             input.contact_phone,
           ]
         );
-        customerId = custResult.insertId;
+
+        customerId = Number(custResult.insertId);
       }
 
-      // 5) Buat booking (type private, tanpa schedule)
-      const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      // ------------------------------------------------------
+      // 6. Buat kode booking
+      // ------------------------------------------------------
+
+      const today = new Date()
+        .toISOString()
+        .slice(0, 10)
+        .replace(/-/g, '');
+
       const bookingCode = `PRV-${today}-${randomBytes(3)
         .toString('hex')
         .toUpperCase()}`;
 
+      // ------------------------------------------------------
+      // 7. Simpan booking utama
+      // ------------------------------------------------------
+
       const [bookingResult]: any = await conn.query(
-        `INSERT INTO bookings (
-           booking_code, customer_id, schedule_id, booking_type, created_by,
-           passenger_count, ticket_price, subtotal, discount_amount,
-           total_amount, booking_status, notes
-         ) VALUES (?, ?, NULL, 'private', ?, ?, ?, ?, 0, ?, 'pending', ?)`,
+        `INSERT INTO bookings
+           (
+             booking_code,
+             customer_id,
+             schedule_id,
+             booking_type,
+             created_by,
+             passenger_count,
+             ticket_price,
+             subtotal,
+             discount_amount,
+             total_amount,
+             booking_status,
+             notes
+           )
+         VALUES (?, ?, NULL, 'private', ?, ?, ?, ?, 0, ?, 'pending', ?)`,
         [
           bookingCode,
           customerId,
@@ -344,14 +585,26 @@ export class PrivateTripModel {
         ]
       );
 
-      const bookingId = bookingResult.insertId;
+      const bookingId = Number(bookingResult.insertId);
 
-      // 6) Detail privat trip
+      // ------------------------------------------------------
+      // 8. Simpan detail Private Trip
+      // ------------------------------------------------------
+
       await conn.query(
-        `INSERT INTO private_trip_bookings (
-           booking_id, city_id, transport_id, contact_name, contact_phone,
-           pickup_address, pickup_maps_link, pickup_date, pickup_time
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO private_trip_bookings
+           (
+             booking_id,
+             city_id,
+             transport_id,
+             contact_name,
+             contact_phone,
+             pickup_address,
+             pickup_maps_link,
+             pickup_date,
+             pickup_time
+           )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           bookingId,
           input.city_id,
@@ -365,16 +618,42 @@ export class PrivateTripModel {
         ]
       );
 
-      // 7) Pembayaran awal (pending)
+      // ------------------------------------------------------
+      // 9. Buat data pembayaran awal
+      // ------------------------------------------------------
+
       await conn.query(
-        `INSERT INTO payments (payment_code, booking_id, payment_method, amount, status)
+        `INSERT INTO payments
+           (
+             payment_code,
+             booking_id,
+             payment_method,
+             amount,
+             status
+           )
          VALUES (?, ?, 'bank_transfer', ?, 'pending')`,
-        [`PAY-${bookingCode}-${bookingId}`, bookingId, total]
+        [
+          `PAY-${bookingCode}-${bookingId}`,
+          bookingId,
+          total,
+        ]
       );
+
+      // ------------------------------------------------------
+      // 10. Simpan transaksi
+      // ------------------------------------------------------
 
       await conn.commit();
 
-      const rows = await this.queryBookings('WHERE b.id = ?', [bookingId]);
+      // ------------------------------------------------------
+      // 11. Ambil kembali data booking
+      // ------------------------------------------------------
+
+      const rows = await this.queryBookings(
+        'WHERE b.id = ?',
+        [bookingId]
+      );
+
       return rows[0];
     } catch (error) {
       await conn.rollback();

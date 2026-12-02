@@ -1,4 +1,3 @@
-
 import { Router } from 'express';
 
 import {
@@ -13,20 +12,14 @@ import { adminMiddleware } from '../middlewares/adminMiddleware';
 
 const router = Router();
 
-// Semua endpoint hanya dapat diakses admin
 router.use(authMiddleware);
-router.use(adminMiddleware);
 
-// Membuat pembayaran
+// Bisa diakses user/customer yang sudah login (dan admin)
 router.post('/', createPayment);
 
-// Mengambil semua pembayaran
-router.get('/', getAllPayments);
-
-// Mengambil detail pembayaran
-router.get('/:id', getPaymentById);
-
-// Memperbarui status pembayaran
-router.patch('/:id/status', updatePaymentStatus);
+// Khusus admin
+router.get('/', adminMiddleware, getAllPayments);
+router.get('/:id', adminMiddleware, getPaymentById);
+router.patch('/:id/status', adminMiddleware, updatePaymentStatus);
 
 export default router;

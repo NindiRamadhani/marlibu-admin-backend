@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import pool from '../config/db';
 import { BookingModel } from '../models/bookingModel';
 
 const allowedStatuses = [
@@ -8,6 +9,37 @@ const allowedStatuses = [
   'completed',
   'refunded',
 ];
+
+async function resolveCustomerId(
+  req: Request,
+  authUser: any
+): Promise<number | null> {
+  const explicitId = Number(req.body.customer_id ?? req.body.customerId ?? 0);
+  if (explicitId > 0) return explicitId;
+
+  const userEmail = String(authUser.email ?? '').trim();
+  const accountName = String(
+    authUser.name ??
+      (userEmail ? userEmail.split('@')[0] : 'Pelanggan')
+  ).trim();
+  const accountPhone = String(authUser.phone ?? '').trim();
+
+  const [existingRows]: any = await pool.query(
+    `SELECT id FROM customers WHERE (? != '' AND email = ?) OR (? != '' AND phone = ?) LIMIT 1`,
+    [userEmail, userEmail, accountPhone, accountPhone]
+  );
+
+  if (Array.isArray(existingRows) && existingRows.length > 0) {
+    return Number(existingRows[0].id);
+  }
+
+  const [insertResult]: any = await pool.query(
+    `INSERT INTO customers (name, email, phone) VALUES (?, ?, ?)`,
+    [accountName || 'Pelanggan', userEmail || null, accountPhone || null]
+  );
+
+  return insertResult?.insertId ? Number(insertResult.insertId) : null;
+}
 
 // Mengambil semua data booking
 export const getAllBookings = async (req: Request, res: Response) => {
@@ -70,27 +102,64 @@ export const getBookingById = async (req: Request, res: Response) => {
 // Menambahkan data booking baru
 export const createBooking = async (req: Request, res: Response) => {
   try {
-    const {
-      booking_code,
-      customer_id,
-      schedule_id,
-      created_by,
-      passenger_count,
-      ticket_price,
-      subtotal,
-      discount_amount,
-      total_amount,
-      booking_status,
-      notes,
-    } = req.body;
+    const authUser = (req as any).user ?? {};
+    const resolvedCustomerId = await resolveCustomerId(req, authUser);
+
+    const scheduleId = req.body.schedule_id ?? req.body.scheduleId;
+
+    const passengerName = String(
+      req.body.passenger_name ?? req.body.customer_name ?? ''
+    ).trim();
+    const passengerPhone = String(
+      req.body.passenger_phone ?? req.body.customer_phone ?? ''
+    ).trim();
+
+    const passengerCount =
+      req.body.passenger_count !== undefined
+        ? Number(req.body.passenger_count)
+        : Array.isArray(req.body.seats) && req.body.seats.length > 0
+          ? req.body.seats.length
+          : 1;
+
+    const totalAmountRaw =
+      req.body.total_amount !== undefined
+        ? Number(req.body.total_amount)
+        : req.body.total_price !== undefined
+          ? Number(req.body.total_price)
+          : undefined;
+
+    const discountRaw =
+      req.body.discount_amount !== undefined
+        ? Number(req.body.discount_amount)
+        : req.body.discount !== undefined
+          ? Number(req.body.discount)
+          : 0;
+
+    const subtotalRaw =
+      req.body.subtotal !== undefined
+        ? Number(req.body.subtotal)
+        : totalAmountRaw !== undefined && !Number.isNaN(totalAmountRaw)
+          ? totalAmountRaw + (Number.isNaN(discountRaw) ? 0 : discountRaw)
+          : undefined;
+
+    const ticketPriceRaw =
+      req.body.ticket_price !== undefined
+        ? Number(req.body.ticket_price)
+        : subtotalRaw !== undefined &&
+            !Number.isNaN(subtotalRaw) &&
+            passengerCount > 0
+          ? Math.round(subtotalRaw / passengerCount)
+          : undefined;
 
     if (
-      !booking_code ||
-      !customer_id ||
-      !schedule_id ||
-      ticket_price === undefined ||
-      subtotal === undefined ||
-      total_amount === undefined
+      !resolvedCustomerId ||
+      !scheduleId ||
+      ticketPriceRaw === undefined ||
+      Number.isNaN(ticketPriceRaw) ||
+      subtotalRaw === undefined ||
+      Number.isNaN(subtotalRaw) ||
+      totalAmountRaw === undefined ||
+      Number.isNaN(totalAmountRaw)
     ) {
       res.status(400).json({
         success: false,
@@ -99,10 +168,21 @@ export const createBooking = async (req: Request, res: Response) => {
       return;
     }
 
-    const statusToUse =
-      typeof booking_status === 'string' && booking_status.trim() !== ''
-        ? booking_status.trim()
-        : 'pending';
+    const bookingCodeToUse =
+      typeof req.body.booking_code === 'string' &&
+      req.body.booking_code.trim() !== ''
+        ? req.body.booking_code.trim()
+        : `BK-${Date.now()}`;
+
+    const rawStatus =
+      typeof req.body.booking_status === 'string' &&
+      req.body.booking_status.trim() !== ''
+        ? req.body.booking_status.trim().toLowerCase()
+        : typeof req.body.status === 'string' && req.body.status.trim() !== ''
+          ? req.body.status.trim().toLowerCase()
+          : 'pending';
+
+    const statusToUse = rawStatus === 'menunggu' ? 'pending' : rawStatus;
 
     if (!allowedStatuses.includes(statusToUse)) {
       res.status(400).json({
@@ -112,24 +192,59 @@ export const createBooking = async (req: Request, res: Response) => {
       return;
     }
 
+    const detailCatatan = [
+      passengerName ? `Penumpang: ${passengerName}` : null,
+      passengerPhone ? `HP: ${passengerPhone}` : null,
+      req.body.pickup_location ? `Jemput: ${req.body.pickup_location}` : null,
+      req.body.dropoff_location ? `Antar: ${req.body.dropoff_location}` : null,
+      req.body.seat_number ? `Kursi: ${req.body.seat_number}` : null,
+      req.body.promo_code ? `Promo: ${req.body.promo_code}` : null,
+    ]
+      .filter(Boolean)
+      .join(' | ');
+
+    const notesToUse =
+      req.body.notes !== undefined && req.body.notes !== null
+        ? req.body.notes
+        : detailCatatan || null;
+
     const created = await BookingModel.create({
-      booking_code: String(booking_code).trim(),
-      customer_id: Number(customer_id),
-      schedule_id: Number(schedule_id),
-      created_by: created_by !== undefined && created_by !== null ? Number(created_by) : null,
-      passenger_count: passenger_count !== undefined ? Number(passenger_count) : 1,
-      ticket_price,
-      subtotal,
-      discount_amount: discount_amount !== undefined ? discount_amount : 0.0,
-      total_amount,
+      booking_code: bookingCodeToUse,
+      customer_id: Number(resolvedCustomerId),
+      schedule_id: Number(scheduleId),
+      created_by:
+        req.body.created_by !== undefined && req.body.created_by !== null
+          ? Number(req.body.created_by)
+          : authUser.id
+            ? Number(authUser.id)
+            : null,
+      passenger_count: passengerCount,
+      ticket_price: ticketPriceRaw,
+      subtotal: subtotalRaw,
+      discount_amount: Number.isNaN(discountRaw) ? 0 : discountRaw,
+      total_amount: totalAmountRaw,
       booking_status: statusToUse,
-      notes: notes !== undefined ? notes : null,
+      notes: notesToUse,
     });
+
+    const responseData =
+      created && typeof created === 'object'
+        ? {
+            ...created,
+            passenger_name: passengerName || null,
+            passenger_phone: passengerPhone || null,
+          }
+        : {
+            id: created,
+            booking_code: bookingCodeToUse,
+            passenger_name: passengerName || null,
+            passenger_phone: passengerPhone || null,
+          };
 
     res.status(201).json({
       success: true,
       message: 'Booking berhasil ditambahkan',
-      data: created,
+      data: responseData,
     });
   } catch (error: any) {
     console.error('Gagal menambahkan booking:', error);

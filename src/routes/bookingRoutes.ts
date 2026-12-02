@@ -13,11 +13,13 @@ import { adminMiddleware } from '../middlewares/adminMiddleware';
 const router = Router();
 
 router.use(authMiddleware);
-router.use(adminMiddleware);
 
-router.get('/', getAllBookings);
+// Bisa diakses user/customer (dan admin)
 router.post('/', createBooking);
 router.get('/:bookingCode', getBookingById);
-router.patch('/:bookingCode/status', updateBookingStatus);
+
+// Khusus admin
+router.get('/', adminMiddleware, getAllBookings);
+router.patch('/:bookingCode/status', adminMiddleware, updateBookingStatus);
 
 export default router;

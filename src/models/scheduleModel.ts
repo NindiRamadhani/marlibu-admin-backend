@@ -1,4 +1,3 @@
-
 import pool from '../config/db';
 import { ResultSetHeader, RowDataPacket } from 'mysql2';
 
@@ -14,13 +13,15 @@ export interface ScheduleData extends RowDataPacket {
   status: 'scheduled' | 'boarding' | 'departed' | 'completed' | 'cancelled';
   notes: string | null;
 
-  // Data tambahan dari JOIN
+  // Data tambahan dari JOIN & agregasi kursi
   route_code?: string;
   origin_city?: string;
   destination_city?: string;
   vehicle_name?: string;
   plate_number?: string;
   capacity?: number;
+  booked_seats_count?: number;
+  available_seats?: number;
 }
 
 export interface ScheduleInput {
@@ -35,9 +36,29 @@ export interface ScheduleInput {
   notes?: string | null;
 }
 
-export class ScheduleModel {
+const BOOKED_SEATS_SUBQUERY = `
+  (
+    SELECT COALESCE(SUM(
+      CASE
+        WHEN bs.seat_number IS NOT NULL AND TRIM(bs.seat_number) != ''
+          THEN (CHAR_LENGTH(TRIM(bs.seat_number)) - CHAR_LENGTH(REPLACE(TRIM(bs.seat_number), ',', '')) + 1)
+        ELSE 1
+      END
+    ), 0)
+    FROM booking_seats bs
+    INNER JOIN bookings b ON b.id = bs.booking_id
+    WHERE b.schedule_id = s.id
+      AND (
+        b.booking_status IS NULL
+        OR LOWER(TRIM(b.booking_status)) NOT IN (
+          'cancelled', 'canceled', 'rejected', 'ditolak', 'dibatalkan', 'refunded'
+        )
+      )
+  )
+`;
 
-  // Mengambil semua jadwal beserta informasi rute dan kendaraan
+export class ScheduleModel {
+  // Mengambil semua jadwal beserta informasi rute, kendaraan, dan jumlah kursi terisi aktif
   static async getAll(): Promise<ScheduleData[]> {
     const [rows] = await pool.query<ScheduleData[]>(`
       SELECT
@@ -47,7 +68,9 @@ export class ScheduleModel {
         r.destination_city,
         t.vehicle_name,
         t.plate_number,
-        t.capacity
+        t.capacity,
+        ${BOOKED_SEATS_SUBQUERY} AS booked_seats_count,
+        GREATEST(0, COALESCE(t.capacity, s.quota) - ${BOOKED_SEATS_SUBQUERY}) AS available_seats
       FROM schedules s
       INNER JOIN routes r ON s.route_id = r.id
       INNER JOIN transports t ON s.transport_id = t.id
@@ -57,7 +80,7 @@ export class ScheduleModel {
     return rows;
   }
 
-  // Mengambil jadwal berdasarkan ID
+  // Mengambil jadwal berdasarkan ID beserta jumlah kursi terisi aktif
   static async getById(id: number): Promise<ScheduleData | null> {
     const [rows] = await pool.query<ScheduleData[]>(
       `SELECT
@@ -67,7 +90,9 @@ export class ScheduleModel {
         r.destination_city,
         t.vehicle_name,
         t.plate_number,
-        t.capacity
+        t.capacity,
+        ${BOOKED_SEATS_SUBQUERY} AS booked_seats_count,
+        GREATEST(0, COALESCE(t.capacity, s.quota) - ${BOOKED_SEATS_SUBQUERY}) AS available_seats
       FROM schedules s
       INNER JOIN routes r ON s.route_id = r.id
       INNER JOIN transports t ON s.transport_id = t.id

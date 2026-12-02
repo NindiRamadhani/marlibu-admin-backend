@@ -1,5 +1,5 @@
-
 import { Request, Response } from 'express';
+import pool from '../config/db';
 import { PaymentModel } from '../models/paymentModel';
 
 const allowedStatuses = ['pending', 'verified', 'rejected'];
@@ -75,7 +75,7 @@ export const getPaymentById = async (
   }
 };
 
-// Membuat pembayaran baru
+// Membuat pembayaran baru atau memperbarui pembayaran pending yang sudah ada
 export const createPayment = async (
   req: Request,
   res: Response
@@ -152,6 +152,51 @@ export const createPayment = async (
       }
 
       if (error.message === 'PAYMENT_ALREADY_EXISTS') {
+        try {
+          const bookingIdNum = Number(req.body.booking_id);
+          const [rows]: any = await pool.query(
+            `SELECT id, status FROM payments WHERE booking_id = ? ORDER BY id DESC LIMIT 1`,
+            [bookingIdNum]
+          );
+
+          if (Array.isArray(rows) && rows.length > 0) {
+            const existing = rows[0];
+            if (existing.status !== 'verified') {
+              await pool.query(
+                `UPDATE payments
+                 SET payment_code = ?,
+                     payment_method = ?,
+                     amount = ?,
+                     payment_date = COALESCE(?, NOW()),
+                     proof_url = ?,
+                     transaction_reference = ?,
+                     status = 'pending'
+                 WHERE id = ?`,
+                [
+                  String(req.body.payment_code).trim(),
+                  req.body.payment_method,
+                  Number(req.body.amount),
+                  req.body.payment_date ?? null,
+                  req.body.proof_url ?? null,
+                  req.body.transaction_reference ?? null,
+                  existing.id,
+                ]
+              );
+
+              res.status(200).json({
+                success: true,
+                message: 'Bukti pembayaran berhasil diperbarui',
+                data: {
+                  id: existing.id,
+                },
+              });
+              return;
+            }
+          }
+        } catch (dbErr) {
+          console.error('Update existing payment fallback error:', dbErr);
+        }
+
         res.status(409).json({
           success: false,
           message: 'Booking sudah memiliki pembayaran aktif',
@@ -241,6 +286,13 @@ export const updatePaymentStatus = async (
         message: 'Pembayaran gagal diperbarui',
       });
       return;
+    }
+
+    if (status === 'verified' && payment.booking_id) {
+      await pool.query(
+        'UPDATE bookings SET booking_status = ? WHERE id = ?',
+        ['confirmed', payment.booking_id]
+      );
     }
 
     res.status(200).json({
