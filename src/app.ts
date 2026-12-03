@@ -1,3 +1,4 @@
+
 import express from 'express';
 import cors from 'cors';
 import path from 'path';
@@ -14,9 +15,13 @@ import routeRoutes from './routes/routeRoutes';
 import settingRoutes from './routes/settingRoutes';
 import transportRoutes from './routes/transportRoutes';
 import scheduleRoutes from './routes/scheduleRoutes';
+
 import mobileProfileRoutes from './routes/mobileProfileRoutes';
 import privateTripRoutes from './routes/privateTripRoutes';
 import mobilePrivateTripRoutes from './routes/mobilePrivateTripRoutes';
+
+// Notification
+import notificationRoutes from './routes/notificationRoutes';
 
 import { authMiddleware } from './middlewares/authMiddleware';
 import { authorizeRoles } from './middlewares/roleMiddleware';
@@ -24,24 +29,35 @@ import { errorHandler } from './middlewares/errorHandler';
 
 const app = express();
 
-const allowedOrigins = (process.env.FRONTEND_URL || 'http://localhost:3000')
+const allowedOrigins = (
+  process.env.FRONTEND_URL || 'http://localhost:3000'
+)
   .split(',')
-  .map((o) => o.trim())
+  .map((origin) => origin.trim())
   .filter(Boolean);
 
-// CORS Configuration
+// CORS
 app.use(
   cors({
     origin: (origin, callback) => {
-      if (!origin) return callback(null, true);
-      if (allowedOrigins.includes(origin)) return callback(null, true);
+      if (!origin) {
+        return callback(null, true);
+      }
+
+      if (allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+
       if (
         process.env.NODE_ENV !== 'production' &&
         /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)
       ) {
         return callback(null, true);
       }
-      return callback(new Error('Origin tidak diizinkan oleh CORS'));
+
+      return callback(
+        new Error('Origin tidak diizinkan oleh CORS')
+      );
     },
     credentials: true,
   })
@@ -51,8 +67,11 @@ app.use(
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-// Static Files (untuk akses gambar hasil upload)
-app.use('/uploads', express.static(path.join(process.cwd(), 'uploads')));
+// Akses file upload
+app.use(
+  '/uploads',
+  express.static(path.join(process.cwd(), 'uploads'))
+);
 
 // Health Check
 app.get('/api/health', (_req, res) => {
@@ -75,8 +94,11 @@ app.use('/api/routes', routeRoutes);
 app.use('/api/settings', settingRoutes);
 app.use('/api/transports', transportRoutes);
 app.use('/api/schedules', scheduleRoutes);
+
+// Private Trip Admin
 app.use('/api/private-trips', privateTripRoutes);
 
+// Mobile Profile
 app.use(
   '/api/mobile/profile',
   authMiddleware,
@@ -84,12 +106,16 @@ app.use(
   mobileProfileRoutes
 );
 
+// Private Trip Mobile
 app.use(
   '/api/mobile/private-trips',
   authMiddleware,
   authorizeRoles('user'),
   mobilePrivateTripRoutes
 );
+
+// Notification
+app.use('/api/notifications', notificationRoutes);
 
 // 404 Handler
 app.use((_req, res) => {

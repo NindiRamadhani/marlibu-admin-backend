@@ -1,11 +1,10 @@
-
 import {
   Request,
   Response,
   NextFunction,
   RequestHandler,
 } from 'express';
-import jwt from 'jsonwebtoken';
+import jwt, { JwtPayload } from 'jsonwebtoken';
 
 export interface AuthenticatedUser {
   id: number;
@@ -36,12 +35,12 @@ export const authMiddleware: RequestHandler = (
     return;
   }
 
-  const token = authHeader.split(' ')[1];
+  const token = authHeader.slice(7).trim();
 
   if (!token) {
     res.status(401).json({
       success: false,
-      message: 'Token tidak valid.',
+      message: 'Token tidak ditemukan.',
     });
     return;
   }
@@ -49,6 +48,8 @@ export const authMiddleware: RequestHandler = (
   const jwtSecret = process.env.JWT_SECRET;
 
   if (!jwtSecret) {
+    console.error('AUTH ERROR: JWT_SECRET belum dikonfigurasi.');
+
     res.status(500).json({
       success: false,
       message: 'JWT_SECRET belum dikonfigurasi.',
@@ -59,13 +60,26 @@ export const authMiddleware: RequestHandler = (
   try {
     const decoded = jwt.verify(token, jwtSecret);
 
+    if (typeof decoded === 'string') {
+      res.status(401).json({
+        success: false,
+        message: 'Payload token tidak valid.',
+      });
+      return;
+    }
+
+    const payload = decoded as JwtPayload;
+
+    const id = Number(payload.id);
+    const email = payload.email;
+    const role = payload.role;
+
     if (
-      typeof decoded === 'string' ||
-      typeof decoded.id !== 'number' ||
-      typeof decoded.email !== 'string' ||
-      !['admin', 'staff', 'user'].includes(
-        decoded.role as string
-      )
+      !Number.isInteger(id) ||
+      id <= 0 ||
+      typeof email !== 'string' ||
+      !email ||
+      !['admin', 'staff', 'user'].includes(role)
     ) {
       res.status(401).json({
         success: false,
@@ -75,17 +89,40 @@ export const authMiddleware: RequestHandler = (
     }
 
     req.user = {
-      id: decoded.id,
-      email: decoded.email,
-      role: decoded.role as AuthenticatedUser['role'],
+      id,
+      email,
+      role: role as AuthenticatedUser['role'],
     };
 
     next();
-
   } catch (error) {
+    const jwtError = error as Error;
+
+    // Detail error hanya ditampilkan di terminal Backend.
+    console.error('JWT VERIFICATION ERROR:', {
+      name: jwtError.name,
+      message: jwtError.message,
+    });
+
+    if (jwtError.name === 'TokenExpiredError') {
+      res.status(401).json({
+        success: false,
+        message: 'Token sudah kedaluwarsa. Silakan login kembali.',
+      });
+      return;
+    }
+
+    if (jwtError.name === 'JsonWebTokenError') {
+      res.status(401).json({
+        success: false,
+        message: 'Token tidak valid. Periksa JWT_SECRET dan sumber token.',
+      });
+      return;
+    }
+
     res.status(401).json({
       success: false,
-      message: 'Token tidak valid atau sudah kedaluwarsa.',
+      message: 'Gagal memverifikasi token.',
     });
   }
 };

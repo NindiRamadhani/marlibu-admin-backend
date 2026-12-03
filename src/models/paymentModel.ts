@@ -1,3 +1,4 @@
+
 import { ResultSetHeader, RowDataPacket } from 'mysql2';
 import pool from '../config/db';
 
@@ -14,15 +15,30 @@ export interface PaymentRow extends RowDataPacket {
   verified_by: number | null;
   verified_at: string | null;
   admin_note: string | null;
+
   booking_code?: string | null;
+  booking_type?: 'regular' | 'private';
+  booking_status?: string;
+  booking_datetime?: string;
+
   customer_name?: string | null;
   customer_email?: string | null;
   customer_phone?: string | null;
+
   schedule_code?: string | null;
   departure_datetime?: string | null;
   arrival_datetime?: string | null;
   origin_city?: string | null;
   destination_city?: string | null;
+
+  pickup_date?: string | null;
+  pickup_time?: string | null;
+  pickup_address?: string | null;
+  city_name?: string | null;
+  vehicle_name?: string | null;
+  plate_number?: string | null;
+  contact_name?: string | null;
+  contact_phone?: string | null;
 }
 
 export interface CreatePaymentData {
@@ -41,74 +57,109 @@ export interface CreatePaymentData {
   transaction_reference?: string | null;
 }
 
+const paymentSelect = `
+  SELECT
+    p.id,
+    p.payment_code,
+    p.booking_id,
+    p.payment_method,
+    p.amount,
+    p.payment_date,
+    p.proof_url,
+    p.transaction_reference,
+    p.status,
+    p.verified_by,
+    p.verified_at,
+    p.admin_note,
+
+    b.booking_code,
+    b.booking_type,
+    b.booking_datetime,
+    b.customer_id,
+    b.schedule_id,
+    b.booking_status,
+
+    c.name AS customer_name,
+    c.email AS customer_email,
+    c.phone AS customer_phone,
+
+    s.schedule_code,
+    s.departure_datetime,
+    s.arrival_datetime,
+
+    r.origin_city,
+    r.destination_city,
+
+    ptb.pickup_date,
+    ptb.pickup_time,
+    ptb.pickup_address,
+    ptb.contact_name,
+    ptb.contact_phone,
+
+    ptc.city_name,
+
+    t.vehicle_name,
+    t.plate_number
+
+  FROM payments p
+
+  LEFT JOIN bookings b
+    ON b.id = p.booking_id
+
+  LEFT JOIN customers c
+    ON c.id = b.customer_id
+
+  LEFT JOIN schedules s
+    ON s.id = b.schedule_id
+
+  LEFT JOIN routes r
+    ON r.id = s.route_id
+
+  LEFT JOIN private_trip_bookings ptb
+    ON ptb.booking_id = b.id
+
+  LEFT JOIN private_trip_cities ptc
+    ON ptc.id = ptb.city_id
+
+  LEFT JOIN transports t
+    ON t.id = ptb.transport_id
+`;
+
 export class PaymentModel {
+  // Mengambil seluruh pembayaran reguler dan Private Trip untuk dashboard admin.
   static async getAll(): Promise<PaymentRow[]> {
-    const [rows] = await pool.query<PaymentRow[]>(`
-      SELECT
-        p.*,
-        b.booking_code,
-        b.customer_id,
-        b.schedule_id,
-        b.booking_status,
-        c.name AS customer_name,
-        c.email AS customer_email,
-        c.phone AS customer_phone,
-        s.schedule_code,
-        s.departure_datetime,
-        s.arrival_datetime,
-        r.origin_city,
-        r.destination_city
-      FROM payments p
-      LEFT JOIN bookings b ON p.booking_id = b.id
-      LEFT JOIN customers c ON b.customer_id = c.id
-      LEFT JOIN schedules s ON b.schedule_id = s.id
-      LEFT JOIN routes r ON s.route_id = r.id
-      ORDER BY p.id DESC
-    `);
+    const [rows] = await pool.query<PaymentRow[]>(
+      `${paymentSelect}
+       ORDER BY p.id DESC`
+    );
 
     return rows;
   }
 
+  // Mengambil detail pembayaran berdasarkan ID.
   static async getById(id: number): Promise<PaymentRow | null> {
     const [rows] = await pool.query<PaymentRow[]>(
-      `
-      SELECT
-        p.*,
-        b.booking_code,
-        b.customer_id,
-        b.schedule_id,
-        b.booking_status,
-        c.name AS customer_name,
-        c.email AS customer_email,
-        c.phone AS customer_phone,
-        s.schedule_code,
-        s.departure_datetime,
-        s.arrival_datetime,
-        r.origin_city,
-        r.destination_city
-      FROM payments p
-      LEFT JOIN bookings b ON p.booking_id = b.id
-      LEFT JOIN customers c ON b.customer_id = c.id
-      LEFT JOIN schedules s ON b.schedule_id = s.id
-      LEFT JOIN routes r ON s.route_id = r.id
-      WHERE p.id = ?
-      LIMIT 1
-      `,
+      `${paymentSelect}
+       WHERE p.id = ?
+       LIMIT 1`,
       [id]
     );
 
     return rows.length > 0 ? rows[0] ?? null : null;
   }
 
+  // Tetap dipertahankan untuk API pembayaran reguler.
   static async create(data: CreatePaymentData): Promise<number> {
     const connection = await pool.getConnection();
 
     try {
       await connection.beginTransaction();
 
-      // Pastikan booking tersedia
       const [bookingRows] = await connection.query<RowDataPacket[]>(
-        'SELECT id, total_amount FROM bookings WHERE id = ? LIMIT 1',
+        `SELECT id, total_amount
+         FROM bookings
+         WHERE id = ?
+         LIMIT 1`,
         [data.booking_id]
       );
 
@@ -116,22 +167,23 @@ export class PaymentModel {
         throw new Error('BOOKING_NOT_FOUND');
       }
 
+      const booking = bookingRows[0];
+
+      if (!booking) {
+        throw new Error('BOOKING_NOT_FOUND');
+      }
+
       const [existingPayments] = await connection.query<RowDataPacket[]>(
-        `SELECT id FROM payments
+        `SELECT id
+         FROM payments
          WHERE booking_id = ?
-         AND status IN ('pending', 'verified')
+           AND status IN ('pending', 'verified')
          LIMIT 1`,
         [data.booking_id]
       );
 
       if (existingPayments.length > 0) {
         throw new Error('PAYMENT_ALREADY_EXISTS');
-      }
-
-      const booking = bookingRows[0];
-
-      if (!booking) {
-        throw new Error('BOOKING_NOT_FOUND');
       }
 
       if (Number(data.amount) !== Number(booking.total_amount)) {
@@ -171,6 +223,7 @@ export class PaymentModel {
     }
   }
 
+  // Memperbarui status pembayaran oleh admin.
   static async updateStatus(
     id: number,
     status: 'pending' | 'verified' | 'rejected',
@@ -187,8 +240,14 @@ export class PaymentModel {
            END,
            admin_note = ?
        WHERE id = ?
-       AND status = 'pending'`,
-      [status, status === 'pending' ? null : adminId ?? null, status, adminNote, id]
+         AND status = 'pending'`,
+      [
+        status,
+        status === 'pending' ? null : adminId ?? null,
+        status,
+        adminNote,
+        id,
+      ]
     );
 
     return result.affectedRows > 0;

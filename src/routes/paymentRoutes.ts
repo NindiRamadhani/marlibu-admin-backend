@@ -1,3 +1,4 @@
+
 import { Router } from 'express';
 
 import {
@@ -12,14 +13,19 @@ import { adminMiddleware } from '../middlewares/adminMiddleware';
 
 const router = Router();
 
+// Semua endpoint pembayaran wajib memiliki token login.
 router.use(authMiddleware);
 
-// Bisa diakses user/customer yang sudah login (dan admin)
+// USER MOBILE: membuat pembayaran dan mengunggah data pembayaran.
 router.post('/', createPayment);
 
-// Khusus admin
+// ADMIN: melihat seluruh pembayaran.
 router.get('/', adminMiddleware, getAllPayments);
+
+// ADMIN: melihat detail pembayaran.
 router.get('/:id', adminMiddleware, getPaymentById);
+
+// ADMIN: menyetujui atau menolak pembayaran.
 router.patch('/:id/status', adminMiddleware, updatePaymentStatus);
 
 export default router;

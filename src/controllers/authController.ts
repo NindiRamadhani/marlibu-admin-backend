@@ -1,3 +1,4 @@
+
 import { Request, Response } from 'express';
 import pool from '../config/db';
 import bcrypt from 'bcryptjs';
@@ -6,17 +7,50 @@ import { OAuth2Client } from 'google-auth-library';
 import { randomBytes, randomInt } from 'crypto';
 import { sendOtpEmail } from '../config/mailer';
 
-const googleClient = new OAuth2Client(
-  process.env.GOOGLE_CLIENT_ID
-);
+const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 
-// LOGIN EMAIL DAN PASSWORD (WEB ADMIN)
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+// ======================================================
+// JWT TOKEN
+// ======================================================
+
+const signToken = (
+  user: { id: number | string; email: string; role: string },
+  expiresIn: '30d' | '7d'
+): string | null => {
+  const secret = process.env.JWT_SECRET;
+
+  if (!secret) {
+    console.error('JWT_SECRET belum dikonfigurasi.');
+    return null;
+  }
+
+  return jwt.sign(
+    {
+      id: Number(user.id),
+      email: user.email,
+      role: user.role,
+    },
+    secret,
+    { expiresIn }
+  );
+};
+
+// ======================================================
+// LOGIN ADMIN (ADMIN FRONTEND)
+// ======================================================
+
 export const login = async (
   req: Request,
   res: Response
 ): Promise<void> => {
   try {
-    const { email, password } = req.body;
+    const email = String(req.body.email ?? '')
+      .trim()
+      .toLowerCase();
+
+    const password = String(req.body.password ?? '');
 
     if (!email || !password) {
       res.status(400).json({
@@ -26,9 +60,20 @@ export const login = async (
       return;
     }
 
+    if (!process.env.JWT_SECRET) {
+      res.status(500).json({
+        success: false,
+        message: 'JWT_SECRET belum dikonfigurasi.',
+      });
+      return;
+    }
+
     const [rows]: any = await pool.query(
-      'SELECT * FROM users WHERE email = ? LIMIT 1',
-      [String(email).trim().toLowerCase()]
+      `SELECT id, name, email, password_hash, role, is_active
+       FROM users
+       WHERE LOWER(email) = ?
+       LIMIT 1`,
+      [email]
     );
 
     if (!rows.length) {
@@ -41,35 +86,6 @@ export const login = async (
 
     const user = rows[0];
 
-    if (Number(user.is_active) !== 1) {
-      res.status(403).json({
-        success: false,
-        message: 'Akun tidak aktif.',
-      });
-      return;
-    }
-
-    if (!user.password_hash) {
-      res.status(401).json({
-        success: false,
-        message: 'Gunakan Google Login untuk akun ini.',
-      });
-      return;
-    }
-
-    const passwordMatch = await bcrypt.compare(
-      password,
-      user.password_hash
-    );
-
-    if (!passwordMatch) {
-      res.status(401).json({
-        success: false,
-        message: 'Email atau password salah.',
-      });
-      return;
-    }
-
     if (user.role !== 'admin') {
       res.status(403).json({
         success: false,
@@ -78,28 +94,40 @@ export const login = async (
       return;
     }
 
-    const secret = process.env.JWT_SECRET;
-
-    if (!secret) {
-      res.status(500).json({
+    if (Number(user.is_active) !== 1) {
+      res.status(403).json({
         success: false,
-        message: 'JWT_SECRET belum dikonfigurasi.',
+        message: 'Akun administrator tidak aktif.',
       });
       return;
     }
 
-    const token = jwt.sign(
-      {
-        id: Number(user.id),
-        email: user.email,
-        role: user.role,
-      },
-      secret,
-      { expiresIn: '1d' }
-    );
+    if (
+      !user.password_hash ||
+      !(await bcrypt.compare(password, user.password_hash))
+    ) {
+      res.status(401).json({
+        success: false,
+        message: 'Email atau password salah.',
+      });
+      return;
+    }
+
+    // Token admin berlaku 30 hari.
+    const token = signToken(user, '30d');
+
+    if (!token) {
+      res.status(500).json({
+        success: false,
+        message: 'Gagal membuat token autentikasi.',
+      });
+      return;
+    }
 
     await pool.query(
-      'UPDATE users SET last_login_at = NOW() WHERE id = ?',
+      `UPDATE users
+       SET last_login_at = NOW()
+       WHERE id = ?`,
       [user.id]
     );
 
@@ -114,23 +142,28 @@ export const login = async (
         role: user.role,
       },
     });
+
   } catch (error) {
-    console.error('Login error:', error);
+    console.error('Admin login error:', error);
+
     res.status(500).json({
       success: false,
-      message: 'Terjadi kesalahan server.',
+      message: 'Terjadi kesalahan server saat login.',
     });
   }
 };
 
+// ======================================================
+// GOOGLE LOGIN ADMIN
+// ======================================================
 
-// GOOGLE LOGIN (WEB ADMIN)
 export const googleLogin = async (
   req: Request,
   res: Response
 ): Promise<void> => {
   try {
     const { idToken } = req.body;
+    const clientId = process.env.GOOGLE_CLIENT_ID;
 
     if (!idToken) {
       res.status(400).json({
@@ -140,10 +173,7 @@ export const googleLogin = async (
       return;
     }
 
-    const clientId = process.env.GOOGLE_CLIENT_ID;
-    const secret = process.env.JWT_SECRET;
-
-    if (!clientId || !secret) {
+    if (!clientId || !process.env.JWT_SECRET) {
       res.status(500).json({
         success: false,
         message: 'Konfigurasi Google atau JWT belum tersedia.',
@@ -158,11 +188,7 @@ export const googleLogin = async (
 
     const payload = ticket.getPayload();
 
-    if (
-      !payload ||
-      !payload.email ||
-      payload.email_verified !== true
-    ) {
+    if (!payload?.email || payload.email_verified !== true) {
       res.status(401).json({
         success: false,
         message: 'Identitas Google tidak valid atau belum terverifikasi.',
@@ -206,15 +232,16 @@ export const googleLogin = async (
       return;
     }
 
-    const token = jwt.sign(
-      {
-        id: Number(user.id),
-        email: user.email,
-        role: user.role,
-      },
-      secret,
-      { expiresIn: '1d' }
-    );
+    // Token Google Admin berlaku 30 hari.
+    const token = signToken(user, '30d');
+
+    if (!token) {
+      res.status(500).json({
+        success: false,
+        message: 'Gagal membuat token autentikasi.',
+      });
+      return;
+    }
 
     await pool.query(
       `UPDATE users
@@ -235,8 +262,10 @@ export const googleLogin = async (
         role: user.role,
       },
     });
+
   } catch (error) {
     console.error('Google Login error:', error);
+
     res.status(401).json({
       success: false,
       message: 'Verifikasi Google gagal.',
@@ -244,8 +273,10 @@ export const googleLogin = async (
   }
 };
 
-
+// ======================================================
 // GANTI PASSWORD
+// ======================================================
+
 export const changePassword = async (
   req: Request,
   res: Response
@@ -266,6 +297,14 @@ export const changePassword = async (
       res.status(400).json({
         success: false,
         message: 'Password lama dan password baru wajib diisi.',
+      });
+      return;
+    }
+
+    if (String(newPassword).length < 8) {
+      res.status(400).json({
+        success: false,
+        message: 'Password baru minimal 8 karakter.',
       });
       return;
     }
@@ -293,9 +332,7 @@ export const changePassword = async (
       return;
     }
 
-    const passwordMatch = await bcrypt.compare(oldPassword, user.password_hash);
-
-    if (!passwordMatch) {
+    if (!(await bcrypt.compare(oldPassword, user.password_hash))) {
       res.status(401).json({
         success: false,
         message: 'Password lama salah.',
@@ -303,20 +340,21 @@ export const changePassword = async (
       return;
     }
 
-    const saltRounds = 10;
-    const newPasswordHash = await bcrypt.hash(newPassword, saltRounds);
+    const passwordHash = await bcrypt.hash(newPassword, 10);
 
     await pool.query(
       'UPDATE users SET password_hash = ? WHERE id = ?',
-      [newPasswordHash, user.id]
+      [passwordHash, user.id]
     );
 
     res.status(200).json({
       success: true,
       message: 'Password berhasil diubah di database.',
     });
+
   } catch (error) {
     console.error('Change password error:', error);
+
     res.status(500).json({
       success: false,
       message: 'Terjadi kesalahan server saat mengubah password.',
@@ -324,32 +362,27 @@ export const changePassword = async (
   }
 };
 
-
 // ======================================================
-// AUTH UNTUK APLIKASI MOBILE (role = 'user')
-// ======================================================
-
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-const signUserToken = (user: { id: number | string; email: string; role: string }): string | null => {
-  const secret = process.env.JWT_SECRET;
-  if (!secret) return null;
-  return jwt.sign(
-    { id: Number(user.id), email: user.email, role: user.role },
-    secret,
-    { expiresIn: '7d' }
-  );
-};
-
 // REGISTER USER MOBILE
-// Membuat baris di `users` (role user) sekaligus `customers` (user_id terhubung).
+// ======================================================
+
 export const register = async (
   req: Request,
   res: Response
 ): Promise<void> => {
-  const conn = await pool.getConnection();
+  let conn: any;
 
   try {
+    if (!process.env.JWT_SECRET) {
+      res.status(500).json({
+        success: false,
+        message: 'JWT_SECRET belum dikonfigurasi.',
+      });
+      return;
+    }
+
+    conn = await pool.getConnection();
+
     const name = String(req.body.name ?? '').trim();
     const username = String(req.body.username ?? '').trim().toLowerCase();
     const email = String(req.body.email ?? '').trim().toLowerCase();
@@ -357,38 +390,56 @@ export const register = async (
     const phone = String(req.body.phone ?? '').trim();
 
     if (!name || !email || !password) {
-      res.status(400).json({ success: false, message: 'Nama, email, dan password wajib diisi.' });
+      res.status(400).json({
+        success: false,
+        message: 'Nama, email, dan password wajib diisi.',
+      });
       return;
     }
 
     if (!EMAIL_REGEX.test(email)) {
-      res.status(400).json({ success: false, message: 'Format email tidak valid.' });
+      res.status(400).json({
+        success: false,
+        message: 'Format email tidak valid.',
+      });
       return;
     }
 
     if (username && !/^[a-z0-9._]{3,30}$/.test(username)) {
-      res.status(400).json({ success: false, message: 'Username 3-30 karakter: huruf, angka, titik, underscore.' });
+      res.status(400).json({
+        success: false,
+        message: 'Username 3-30 karakter: huruf, angka, titik, underscore.',
+      });
       return;
     }
 
     if (password.length < 8) {
-      res.status(400).json({ success: false, message: 'Password minimal 8 karakter.' });
+      res.status(400).json({
+        success: false,
+        message: 'Password minimal 8 karakter.',
+      });
       return;
     }
 
     await conn.beginTransaction();
 
     const [existing]: any = await conn.query(
-      'SELECT email, username FROM users WHERE email = ? OR (? <> "" AND username = ?) LIMIT 1 FOR UPDATE',
+      `SELECT email, username
+       FROM users
+       WHERE email = ? OR (? <> "" AND username = ?)
+       LIMIT 1 FOR UPDATE`,
       [email, username, username]
     );
 
     if (existing.length) {
       await conn.rollback();
-      const emailTaken = existing[0].email === email;
+
       res.status(409).json({
         success: false,
-        message: emailTaken ? 'Email sudah terdaftar.' : 'Username sudah dipakai.',
+        message:
+          existing[0].email === email
+            ? 'Email sudah terdaftar.'
+            : 'Username sudah dipakai.',
       });
       return;
     }
@@ -396,42 +447,59 @@ export const register = async (
     const passwordHash = await bcrypt.hash(password, 10);
 
     const [userResult]: any = await conn.query(
-      `INSERT INTO users (name, username, email, password_hash, phone, role, is_active)
+      `INSERT INTO users
+       (name, username, email, password_hash, phone, role, is_active)
        VALUES (?, ?, ?, ?, ?, 'user', 1)`,
       [name, username || null, email, passwordHash, phone || null]
     );
+
     const userId = Number(userResult.insertId);
 
-    // Sambungkan ke pelanggan yang sudah dibuat admin dengan email sama (user_id masih NULL)
     const [custRows]: any = await conn.query(
-      'SELECT id FROM customers WHERE LOWER(email) = ? AND user_id IS NULL LIMIT 1 FOR UPDATE',
+      `SELECT id
+       FROM customers
+       WHERE LOWER(email) = ? AND user_id IS NULL
+       LIMIT 1 FOR UPDATE`,
       [email]
     );
 
     if (custRows.length) {
       await conn.query(
         `UPDATE customers
-         SET user_id = ?, name = ?, phone = COALESCE(NULLIF(?, ''), phone)
+         SET user_id = ?, name = ?,
+             phone = COALESCE(NULLIF(?, ''), phone)
          WHERE id = ?`,
         [userId, name, phone, custRows[0].id]
       );
     } else {
-      const customerCode = `CUST-${Date.now()}-${randomBytes(3).toString('hex')}`;
+      const customerCode =
+        `CUST-${Date.now()}-${randomBytes(3).toString('hex')}`;
+
       await conn.query(
-        `INSERT INTO customers (user_id, customer_code, name, email, phone)
+        `INSERT INTO customers
+         (user_id, customer_code, name, email, phone)
          VALUES (?, ?, ?, ?, ?)`,
         [userId, customerCode, name, email, phone]
       );
     }
 
-    await conn.commit();
-
-    const token = signUserToken({ id: userId, email, role: 'user' });
+    // Buat token sebelum commit.
+    const token = signToken(
+      { id: userId, email, role: 'user' },
+      '7d'
+    );
 
     if (!token) {
-      res.status(500).json({ success: false, message: 'JWT_SECRET belum dikonfigurasi.' });
+      await conn.rollback();
+
+      res.status(500).json({
+        success: false,
+        message: 'Gagal membuat token autentikasi.',
+      });
       return;
     }
+
+    await conn.commit();
 
     res.status(201).json({
       success: true,
@@ -447,67 +515,105 @@ export const register = async (
         role: 'user',
       },
     });
+
   } catch (error: any) {
-    await conn.rollback().catch(() => undefined);
+    if (conn) {
+      await conn.rollback().catch(() => undefined);
+    }
 
     if (error?.code === 'ER_DUP_ENTRY') {
-      res.status(409).json({ success: false, message: 'Email atau username sudah terdaftar.' });
+      res.status(409).json({
+        success: false,
+        message: 'Email atau username sudah terdaftar.',
+      });
       return;
     }
 
     console.error('Register error:', error);
-    res.status(500).json({ success: false, message: 'Terjadi kesalahan server.' });
+
+    res.status(500).json({
+      success: false,
+      message: 'Terjadi kesalahan server.',
+    });
+
   } finally {
-    conn.release();
+    if (conn) {
+      conn.release();
+    }
   }
 };
 
-// LOGIN USER MOBILE (identifier = email ATAU username; admin tetap lewat /auth/login)
+// ======================================================
+// LOGIN USER MOBILE
+// ======================================================
+
 export const mobileLogin = async (
   req: Request,
   res: Response
 ): Promise<void> => {
   try {
-    const identifier = String(req.body.identifier ?? req.body.email ?? '')
-      .trim()
-      .toLowerCase();
+    const identifier = String(
+      req.body.identifier ?? req.body.email ?? ''
+    ).trim().toLowerCase();
+
     const password = String(req.body.password ?? '');
 
     if (!identifier || !password) {
-      res.status(400).json({ success: false, message: 'Email/username dan password wajib diisi.' });
+      res.status(400).json({
+        success: false,
+        message: 'Email/username dan password wajib diisi.',
+      });
       return;
     }
 
     const [rows]: any = await pool.query(
-      'SELECT * FROM users WHERE email = ? OR username = ? LIMIT 1',
+      `SELECT *
+       FROM users
+       WHERE email = ? OR username = ?
+       LIMIT 1`,
       [identifier, identifier]
     );
 
     const user = rows[0];
 
     if (!user || !user.password_hash || user.role !== 'user') {
-      res.status(401).json({ success: false, message: 'Email/username atau password salah.' });
+      res.status(401).json({
+        success: false,
+        message: 'Email/username atau password salah.',
+      });
       return;
     }
 
     if (Number(user.is_active) !== 1) {
-      res.status(403).json({ success: false, message: 'Akun tidak aktif.' });
+      res.status(403).json({
+        success: false,
+        message: 'Akun tidak aktif.',
+      });
       return;
     }
 
     if (!(await bcrypt.compare(password, user.password_hash))) {
-      res.status(401).json({ success: false, message: 'Email/username atau password salah.' });
+      res.status(401).json({
+        success: false,
+        message: 'Email/username atau password salah.',
+      });
       return;
     }
 
-    const token = signUserToken(user);
+    const token = signToken(user, '7d');
 
     if (!token) {
-      res.status(500).json({ success: false, message: 'JWT_SECRET belum dikonfigurasi.' });
+      res.status(500).json({
+        success: false,
+        message: 'Gagal membuat token autentikasi.',
+      });
       return;
     }
 
-    await pool.query('UPDATE users SET last_login_at = NOW() WHERE id = ?', [user.id]);
+    await pool.query(
+      'UPDATE users SET last_login_at = NOW() WHERE id = ?',
+      [user.id]
+    );
 
     res.status(200).json({
       success: true,
@@ -523,21 +629,30 @@ export const mobileLogin = async (
         role: user.role,
       },
     });
+
   } catch (error) {
     console.error('Mobile login error:', error);
-    res.status(500).json({ success: false, message: 'Terjadi kesalahan server.' });
+
+    res.status(500).json({
+      success: false,
+      message: 'Terjadi kesalahan server.',
+    });
   }
 };
 
-// GOOGLE LOGIN USER MOBILE (otomatis daftar dengan role = 'user')
+// ======================================================
+// GOOGLE LOGIN USER MOBILE
+// ======================================================
+
 export const mobileGoogleLogin = async (
   req: Request,
   res: Response
 ): Promise<void> => {
-  const conn = await pool.getConnection();
+  let conn: any;
 
   try {
     const { idToken } = req.body;
+    const clientId = process.env.GOOGLE_CLIENT_ID;
 
     if (!idToken) {
       res.status(400).json({
@@ -547,10 +662,7 @@ export const mobileGoogleLogin = async (
       return;
     }
 
-    const clientId = process.env.GOOGLE_CLIENT_ID;
-    const secret = process.env.JWT_SECRET;
-
-    if (!clientId || !secret) {
+    if (!clientId || !process.env.JWT_SECRET) {
       res.status(500).json({
         success: false,
         message: 'Konfigurasi Google atau JWT belum tersedia.',
@@ -565,7 +677,7 @@ export const mobileGoogleLogin = async (
 
     const payload = ticket.getPayload();
 
-    if (!payload || !payload.email || payload.email_verified !== true) {
+    if (!payload?.email || payload.email_verified !== true) {
       res.status(401).json({
         success: false,
         message: 'Identitas Google tidak valid atau belum terverifikasi.',
@@ -578,20 +690,26 @@ export const mobileGoogleLogin = async (
     const googleName = payload.name?.trim() || emailLocalPart;
     const avatarUrl: string | null = payload.picture ?? null;
 
+    conn = await pool.getConnection();
+
     await conn.beginTransaction();
 
     const [rows]: any = await conn.query(
-      'SELECT * FROM users WHERE LOWER(email) = ? LIMIT 1 FOR UPDATE',
+      `SELECT *
+       FROM users
+       WHERE LOWER(email) = ?
+       LIMIT 1 FOR UPDATE`,
       [email]
     );
 
     let user: any;
 
-    if (rows.length > 0) {
+    if (rows.length) {
       user = rows[0];
 
       if (Number(user.is_active) !== 1) {
         await conn.rollback();
+
         res.status(403).json({
           success: false,
           message: 'Akun tidak aktif.',
@@ -601,6 +719,7 @@ export const mobileGoogleLogin = async (
 
       if (user.role !== 'user') {
         await conn.rollback();
+
         res.status(403).json({
           success: false,
           message: 'Email ini terdaftar sebagai admin. Gunakan halaman Web Admin.',
@@ -616,13 +735,20 @@ export const mobileGoogleLogin = async (
          WHERE id = ?`,
         [avatarUrl, user.id]
       );
+
+      user.avatar_url = user.avatar_url ?? avatarUrl;
+
     } else {
-      const baseUsername: string =
+      const baseUsername =
         emailLocalPart.replace(/[^a-z0-9._]/g, '').slice(0, 20) || 'user';
-      const candidateUsername: string = `${baseUsername}_${randomBytes(2).toString('hex')}`;
+
+      const candidateUsername =
+        `${baseUsername}_${randomBytes(2).toString('hex')}`;
 
       const [userResult]: any = await conn.query(
-        `INSERT INTO users (name, username, email, avatar_url, role, is_active, email_verified_at, last_login_at)
+        `INSERT INTO users
+         (name, username, email, avatar_url, role, is_active,
+          email_verified_at, last_login_at)
          VALUES (?, ?, ?, ?, 'user', 1, NOW(), NOW())`,
         [googleName, candidateUsername, email, avatarUrl]
       );
@@ -630,7 +756,10 @@ export const mobileGoogleLogin = async (
       const newUserId = Number(userResult.insertId);
 
       const [custRows]: any = await conn.query(
-        'SELECT id FROM customers WHERE LOWER(email) = ? AND user_id IS NULL LIMIT 1 FOR UPDATE',
+        `SELECT id
+         FROM customers
+         WHERE LOWER(email) = ? AND user_id IS NULL
+         LIMIT 1 FOR UPDATE`,
         [email]
       );
 
@@ -640,9 +769,12 @@ export const mobileGoogleLogin = async (
           [newUserId, googleName, custRows[0].id]
         );
       } else {
-        const customerCode = `CUST-${Date.now()}-${randomBytes(3).toString('hex')}`;
+        const customerCode =
+          `CUST-${Date.now()}-${randomBytes(3).toString('hex')}`;
+
         await conn.query(
-          `INSERT INTO customers (user_id, customer_code, name, email, phone)
+          `INSERT INTO customers
+           (user_id, customer_code, name, email, phone)
            VALUES (?, ?, ?, ?, '')`,
           [newUserId, customerCode, googleName, email]
         );
@@ -659,21 +791,19 @@ export const mobileGoogleLogin = async (
       };
     }
 
-    await conn.commit();
-
-    const token = signUserToken({
-      id: user.id,
-      email: user.email,
-      role: user.role,
-    });
+    const token = signToken(user, '7d');
 
     if (!token) {
+      await conn.rollback();
+
       res.status(500).json({
         success: false,
-        message: 'JWT_SECRET belum dikonfigurasi.',
+        message: 'Gagal membuat token autentikasi.',
       });
       return;
     }
+
+    await conn.commit();
 
     res.status(200).json({
       success: true,
@@ -689,24 +819,30 @@ export const mobileGoogleLogin = async (
         role: user.role,
       },
     });
+
   } catch (error) {
-    await conn.rollback().catch(() => undefined);
+    if (conn) {
+      await conn.rollback().catch(() => undefined);
+    }
+
     console.error('Mobile Google Login error:', error);
+
     res.status(401).json({
       success: false,
       message: 'Verifikasi Google gagal.',
     });
+
   } finally {
-    conn.release();
+    if (conn) {
+      conn.release();
+    }
   }
 };
 
-
 // ======================================================
-// LUPA KATA SANDI & OTP (APLIKASI MOBILE - role = 'user')
+// LUPA PASSWORD MOBILE - KIRIM OTP
 // ======================================================
 
-// 1. KIRIM OTP 4 DIGIT KE EMAIL TERDAFTAR
 export const mobileForgotPassword = async (
   req: Request,
   res: Response
@@ -723,7 +859,10 @@ export const mobileForgotPassword = async (
     }
 
     const [rows]: any = await pool.query(
-      'SELECT id, name, email, role, is_active FROM users WHERE LOWER(email) = ? LIMIT 1',
+      `SELECT id, name, email, role, is_active
+       FROM users
+       WHERE LOWER(email) = ?
+       LIMIT 1`,
       [email]
     );
 
@@ -753,27 +892,29 @@ export const mobileForgotPassword = async (
       return;
     }
 
-    // OTP 4 digit (1000-9999), acak aman secara kriptografi
     const otpCode = String(randomInt(1000, 10000));
 
-    await pool.query('DELETE FROM password_resets WHERE email = ?', [email]);
+    await pool.query(
+      'DELETE FROM password_resets WHERE email = ?',
+      [email]
+    );
 
     await pool.query(
-      `INSERT INTO password_resets (email, otp_code, expires_at)
+      `INSERT INTO password_resets
+       (email, otp_code, expires_at)
        VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 5 MINUTE))`,
       [email, otpCode]
     );
 
-    // Kirim OTP ke email pengguna
     try {
       await sendOtpEmail(email, otpCode);
     } catch (mailError) {
       console.error('Gagal kirim email OTP:', mailError);
 
-      // OTP tidak sampai ke pengguna, jadi hapus supaya tidak menggantung
-      await pool
-        .query('DELETE FROM password_resets WHERE email = ?', [email])
-        .catch(() => undefined);
+      await pool.query(
+        'DELETE FROM password_resets WHERE email = ?',
+        [email]
+      ).catch(() => undefined);
 
       res.status(500).json({
         success: false,
@@ -782,17 +923,20 @@ export const mobileForgotPassword = async (
       return;
     }
 
-    // Log OTP hanya untuk development (tidak di production)
     if (process.env.NODE_ENV !== 'production') {
-      console.log(`[OTP RESET PASSWORD] Email: ${email} | Kode OTP: ${otpCode}`);
+      console.log(
+        `[OTP RESET PASSWORD] Email: ${email} | Kode OTP: ${otpCode}`
+      );
     }
 
     res.status(200).json({
       success: true,
       message: 'Kode OTP telah dikirim ke email Anda.',
     });
+
   } catch (error) {
     console.error('Forgot password error:', error);
+
     res.status(500).json({
       success: false,
       message: 'Terjadi kesalahan server saat mengirim OTP.',
@@ -800,7 +944,10 @@ export const mobileForgotPassword = async (
   }
 };
 
-// 2. VERIFIKASI KODE OTP 4 DIGIT
+// ======================================================
+// VERIFIKASI OTP MOBILE
+// ======================================================
+
 export const mobileVerifyOtp = async (
   req: Request,
   res: Response
@@ -855,7 +1002,9 @@ export const mobileVerifyOtp = async (
     const resetToken = randomBytes(24).toString('hex');
 
     await pool.query(
-      'UPDATE password_resets SET reset_token = ?, verified_at = NOW() WHERE id = ?',
+      `UPDATE password_resets
+       SET reset_token = ?, verified_at = NOW()
+       WHERE id = ?`,
       [resetToken, record.id]
     );
 
@@ -864,8 +1013,10 @@ export const mobileVerifyOtp = async (
       message: 'OTP terverifikasi.',
       resetToken,
     });
+
   } catch (error) {
     console.error('Verify OTP error:', error);
+
     res.status(500).json({
       success: false,
       message: 'Terjadi kesalahan server saat memverifikasi OTP.',
@@ -873,7 +1024,10 @@ export const mobileVerifyOtp = async (
   }
 };
 
-// 3. SIMPAN KATA SANDI BARU
+// ======================================================
+// RESET PASSWORD MOBILE
+// ======================================================
+
 export const mobileResetPassword = async (
   req: Request,
   res: Response
@@ -925,19 +1079,34 @@ export const mobileResetPassword = async (
 
     const passwordHash = await bcrypt.hash(newPassword, 10);
 
-    await pool.query(
-      "UPDATE users SET password_hash = ? WHERE LOWER(email) = ? AND role = 'user'",
+    const [updateResult]: any = await pool.query(
+      `UPDATE users
+       SET password_hash = ?
+       WHERE LOWER(email) = ? AND role = 'user'`,
       [passwordHash, email]
     );
 
-    await pool.query('DELETE FROM password_resets WHERE email = ?', [email]);
+    if (updateResult.affectedRows === 0) {
+      res.status(404).json({
+        success: false,
+        message: 'Akun pengguna tidak ditemukan.',
+      });
+      return;
+    }
+
+    await pool.query(
+      'DELETE FROM password_resets WHERE email = ?',
+      [email]
+    );
 
     res.status(200).json({
       success: true,
       message: 'Kata sandi berhasil diperbarui.',
     });
+
   } catch (error) {
     console.error('Reset password error:', error);
+
     res.status(500).json({
       success: false,
       message: 'Terjadi kesalahan server saat mengubah kata sandi.',

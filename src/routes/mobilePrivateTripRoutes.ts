@@ -1,22 +1,41 @@
-import { Router } from 'express';
 
+import { Router } from 'express';
 import {
   getCities,
   getUnits,
   createBooking,
   getMyBookings,
 } from '../controllers/mobilePrivateTripController';
-
+import {
+  getPrivateTripPaymentStatus,
+  uploadPrivateTripPaymentProof,
+} from '../controllers/mobilePrivateTripPaymentController';
 import { authMiddleware } from '../middlewares/authMiddleware';
+import { uploadMiddleware } from '../middlewares/uploadMiddleware';
 
 const router = Router();
 
-// Endpoint yang bisa diakses tanpa login
+// Katalog Private Trip
 router.get('/cities', getCities);
 router.get('/units', getUnits);
 
-// Endpoint yang membutuhkan login
+// Booking Private Trip
 router.post('/bookings', authMiddleware, createBooking);
 router.get('/bookings', authMiddleware, getMyBookings);
+
+// Upload bukti pembayaran Private Trip
+router.post(
+  '/bookings/:bookingCode/payment-proof',
+  authMiddleware,
+  uploadMiddleware.single('proof'),
+  uploadPrivateTripPaymentProof
+);
+
+// Ambil status pembayaran Private Trip
+router.get(
+  '/bookings/:bookingCode/payment-status',
+  authMiddleware,
+  getPrivateTripPaymentStatus
+);
 
 export default router;

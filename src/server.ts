@@ -1,11 +1,12 @@
 import 'dotenv/config';
 
 import express from 'express';
+import path from 'path';
 import cors from 'cors';
 
 import { testDbConnection } from './config/db';
 
-// Import Routes
+// Routes
 import authRoutes from './routes/authRoutes';
 import bookingRoutes from './routes/bookingRoutes';
 import customerRoutes from './routes/customerRoutes';
@@ -19,58 +20,93 @@ import settingRoutes from './routes/settingRoutes';
 import transportRoutes from './routes/transportRoutes';
 import scheduleRoutes from './routes/scheduleRoutes';
 
-// <-- BARU: route & middleware untuk user mobile
+// Mobile
 import mobileProfileRoutes from './routes/mobileProfileRoutes';
 import { authMiddleware } from './middlewares/authMiddleware';
 import { authorizeRoles } from './middlewares/roleMiddleware';
 
-// Privat trip
+// Private Trip
 import privateTripRoutes from './routes/privateTripRoutes';
 import mobilePrivateTripRoutes from './routes/mobilePrivateTripRoutes';
 
-// <-- BARU (notifikasi)
+// Notification
 import notificationRoutes from './routes/notificationRoutes';
 
 const app = express();
 
-// <-- BARU: daftar origin yang diizinkan (admin frontend + Flutter web saat development)
-const allowedOrigins = (process.env.FRONTEND_URL || 'http://localhost:3000')
-  .split(',')
-  .map((o) => o.trim());
+// ======================================================
+// CORS CONFIGURATION
+// ======================================================
 
-// Middleware CORS
+const allowedOrigins = (
+  process.env.FRONTEND_URL || 'http://localhost:3000'
+)
+  .split(',')
+  .map((origin) => origin.trim().replace(/\/$/, ''))
+  .filter(Boolean);
+
 app.use(
   cors({
     origin: (origin, callback) => {
-      // Aplikasi mobile native tidak mengirim header Origin
-      if (!origin) return callback(null, true);
+      // Aplikasi mobile native tidak mengirim Origin.
+      if (!origin) {
+        return callback(null, true);
+      }
 
-      if (allowedOrigins.includes(origin)) return callback(null, true);
+      const normalizedOrigin = origin.replace(/\/$/, '');
 
-      // Saat development, izinkan Flutter web (port localhost acak)
+      if (allowedOrigins.includes(normalizedOrigin)) {
+        return callback(null, true);
+      }
+
+      // Izinkan localhost saat development.
       if (
         process.env.NODE_ENV !== 'production' &&
-        /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)
+        /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(normalizedOrigin)
       ) {
         return callback(null, true);
       }
 
-      return callback(new Error('Origin tidak diizinkan oleh CORS'));
+      console.error('CORS blocked origin:', origin);
+
+      return callback(
+        new Error('Origin tidak diizinkan oleh CORS')
+      );
     },
     credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
   })
 );
 
-// Middleware Request
+// ======================================================
+// REQUEST BODY PARSER
+// ======================================================
+
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-// API Routes
+// ======================================================
+// STATIC FILE UPLOAD
+// ======================================================
+
+app.use(
+  '/uploads',
+  express.static(path.join(process.cwd(), 'uploads'))
+);
+
+// ======================================================
+// API ROUTES
+// ======================================================
+
 app.use('/api/auth', authRoutes);
 app.use('/api/bookings', bookingRoutes);
 app.use('/api/customers', customerRoutes);
 app.use('/api/dashboard', dashboardRoutes);
+
+// PAYMENT
 app.use('/api/payments', paymentRoutes);
+
 app.use('/api/promos', promoRoutes);
 app.use('/api/refunds', refundRoutes);
 app.use('/api/reports', reportRoutes);
@@ -79,10 +115,16 @@ app.use('/api/settings', settingRoutes);
 app.use('/api/transports', transportRoutes);
 app.use('/api/schedules', scheduleRoutes);
 
-// Privat trip (admin)
+// ======================================================
+// PRIVATE TRIP ADMIN
+// ======================================================
+
 app.use('/api/private-trips', privateTripRoutes);
 
-// <-- BARU: route khusus user aplikasi mobile (hanya role 'user')
+// ======================================================
+// MOBILE PROFILE
+// ======================================================
+
 app.use(
   '/api/mobile/profile',
   authMiddleware,
@@ -90,7 +132,10 @@ app.use(
   mobileProfileRoutes
 );
 
-// Privat trip (mobile)
+// ======================================================
+// PRIVATE TRIP MOBILE
+// ======================================================
+
 app.use(
   '/api/mobile/private-trips',
   authMiddleware,
@@ -98,10 +143,16 @@ app.use(
   mobilePrivateTripRoutes
 );
 
-// <-- BARU (notifikasi): pemeriksaan token sudah ada di dalam notificationRoutes
+// ======================================================
+// NOTIFICATION
+// ======================================================
+
 app.use('/api/notifications', notificationRoutes);
 
-// Health Check
+// ======================================================
+// HEALTH CHECK
+// ======================================================
+
 app.get('/api/health', (_req, res) => {
   res.status(200).json({
     success: true,
@@ -109,7 +160,10 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
-// Handle Route Not Found
+// ======================================================
+// 404 HANDLER
+// ======================================================
+
 app.use((_req, res) => {
   res.status(404).json({
     success: false,
@@ -117,7 +171,10 @@ app.use((_req, res) => {
   });
 });
 
-// Global Error Handler
+// ======================================================
+// GLOBAL ERROR HANDLER
+// ======================================================
+
 app.use(
   (
     error: Error,
@@ -134,17 +191,42 @@ app.use(
   }
 );
 
-// Port Server
+// ======================================================
+// PORT
+// ======================================================
+
 const PORT = Number(process.env.PORT || 5001);
 
-// Start Server
+// ======================================================
+// START SERVER
+// ======================================================
+
 const startServer = async () => {
   try {
     await testDbConnection();
 
-    app.listen(PORT, () => {
-      console.log(`Server berjalan di http://localhost:${PORT}`);
-      console.log('API Transport: http://localhost:' + PORT + '/api/transports');
+    app.listen(PORT, '0.0.0.0', () => {
+      console.log('====================================');
+      console.log('MARLIBU TRAVEL BACKEND');
+      console.log('====================================');
+
+      console.log(
+        `Server berjalan di http://localhost:${PORT}`
+      );
+
+      console.log(
+        `API Health: http://localhost:${PORT}/api/health`
+      );
+
+      console.log(
+        `API Transport: http://localhost:${PORT}/api/transports`
+      );
+
+      console.log(
+        `API Payment: http://localhost:${PORT}/api/payments`
+      );
+
+      console.log('====================================');
     });
   } catch (error) {
     console.error('Gagal menjalankan server:', error);
