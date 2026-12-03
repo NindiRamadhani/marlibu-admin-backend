@@ -1,4 +1,3 @@
-
 import pool from '../config/db';
 
 export interface CreateBookingInput {
@@ -23,7 +22,6 @@ const BOOKING_SELECT = `
     b.booking_code,
     b.customer_id,
     b.schedule_id,
-    b.booking_type,
     b.booking_datetime,
     b.passenger_count,
     b.ticket_price,
