@@ -17,6 +17,7 @@ async function resolveCustomerId(
   const explicitId = Number(req.body.customer_id ?? req.body.customerId ?? 0);
   if (explicitId > 0) return explicitId;
 
+  const authUserId = Number(authUser.id ?? 0) || null;
   const userEmail = String(authUser.email ?? '').trim();
   const accountName = String(
     authUser.name ??
@@ -25,17 +26,36 @@ async function resolveCustomerId(
   const accountPhone = String(authUser.phone ?? '').trim();
 
   const [existingRows]: any = await pool.query(
-    `SELECT id FROM customers WHERE (? != '' AND email = ?) OR (? != '' AND phone = ?) LIMIT 1`,
-    [userEmail, userEmail, accountPhone, accountPhone]
+    `SELECT id FROM customers
+     WHERE (? IS NOT NULL AND user_id = ?)
+        OR (? != '' AND email = ?)
+        OR (? != '' AND phone = ?)
+     LIMIT 1`,
+    [authUserId, authUserId, userEmail, userEmail, accountPhone, accountPhone]
   );
 
   if (Array.isArray(existingRows) && existingRows.length > 0) {
-    return Number(existingRows[0].id);
+    const existingId = Number(existingRows[0].id);
+
+    // Hubungkan customer lama ke akun yang login.
+    if (authUserId) {
+      await pool.query(
+        `UPDATE customers SET user_id = ? WHERE id = ? AND user_id IS NULL`,
+        [authUserId, existingId]
+      );
+    }
+
+    return existingId;
   }
 
   const [insertResult]: any = await pool.query(
-    `INSERT INTO customers (name, email, phone) VALUES (?, ?, ?)`,
-    [accountName || 'Pelanggan', userEmail || null, accountPhone || null]
+    `INSERT INTO customers (user_id, name, email, phone) VALUES (?, ?, ?, ?)`,
+    [
+      authUserId,
+      accountName || 'Pelanggan',
+      userEmail || null,
+      accountPhone || null,
+    ]
   );
 
   return insertResult?.insertId ? Number(insertResult.insertId) : null;

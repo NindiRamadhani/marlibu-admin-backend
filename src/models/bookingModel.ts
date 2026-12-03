@@ -1,4 +1,3 @@
-
 import pool from '../config/db';
 
 export interface CreateBookingInput {
@@ -15,12 +14,12 @@ export interface CreateBookingInput {
   notes?: string | null;
 }
 
-// Query dasar untuk booking reguler dan private trip,
-// sekaligus mengambil informasi pembayaran terbaru.
+// Query dasar untuk booking reguler dan private trip.
 const BOOKING_SELECT = `
   SELECT
     b.id,
     b.booking_code,
+    b.booking_type,
     b.customer_id,
     b.schedule_id,
     b.booking_datetime,
@@ -37,19 +36,71 @@ const BOOKING_SELECT = `
     c.phone AS customer_phone,
 
     s.schedule_code,
-    s.departure_datetime,
+
+    COALESCE(
+      s.departure_datetime,
+      TIMESTAMP(ptb.pickup_date, ptb.pickup_time)
+    ) AS departure_datetime,
+
     s.arrival_datetime,
 
-    r.origin_city,
-    COALESCE(r.destination_city, pc.city_name) AS destination_city,
+    DATE_FORMAT(
+      COALESCE(
+        s.departure_datetime,
+        TIMESTAMP(ptb.pickup_date, ptb.pickup_time)
+      ),
+      '%Y-%m-%d'
+    ) AS departure_date_text,
 
-    COALESCE(t.vehicle_name, pt.vehicle_name) AS vehicle_name,
-    COALESCE(t.vehicle_type, pt.vehicle_type) AS vehicle_type,
-    COALESCE(t.plate_number, pt.plate_number) AS plate_number,
+    TIME_FORMAT(
+      COALESCE(
+        s.departure_datetime,
+        TIMESTAMP(ptb.pickup_date, ptb.pickup_time)
+      ),
+      '%H:%i'
+    ) AS departure_time_text,
+
+    TIME_FORMAT(
+      s.arrival_datetime,
+      '%H:%i'
+    ) AS arrival_time_text,
+
+    COALESCE(
+      NULLIF(r.origin_city, ''),
+      NULLIF(ptb.pickup_address, '')
+    ) AS origin_city,
+
+    COALESCE(
+      NULLIF(r.destination_city, ''),
+      pc.city_name
+    ) AS destination_city,
+
+    COALESCE(
+      t.vehicle_name,
+      pt.vehicle_name
+    ) AS vehicle_name,
+
+    COALESCE(
+      t.vehicle_type,
+      pt.vehicle_type
+    ) AS vehicle_type,
+
+    COALESCE(
+      t.plate_number,
+      pt.plate_number
+    ) AS plate_number,
 
     ptb.pickup_address,
-    DATE_FORMAT(ptb.pickup_date, '%Y-%m-%d') AS pickup_date,
-    TIME_FORMAT(ptb.pickup_time, '%H:%i') AS pickup_time,
+
+    DATE_FORMAT(
+      ptb.pickup_date,
+      '%Y-%m-%d'
+    ) AS pickup_date,
+
+    TIME_FORMAT(
+      ptb.pickup_time,
+      '%H:%i'
+    ) AS pickup_time,
 
     p.id AS payment_id,
     p.payment_code,
@@ -58,13 +109,27 @@ const BOOKING_SELECT = `
     p.status AS payment_status
 
   FROM bookings b
-  LEFT JOIN customers c ON b.customer_id = c.id
-  LEFT JOIN schedules s ON b.schedule_id = s.id
-  LEFT JOIN routes r ON s.route_id = r.id
-  LEFT JOIN transports t ON s.transport_id = t.id
-  LEFT JOIN private_trip_bookings ptb ON ptb.booking_id = b.id
-  LEFT JOIN private_trip_cities pc ON ptb.city_id = pc.id
-  LEFT JOIN transports pt ON ptb.transport_id = pt.id
+
+  LEFT JOIN customers c
+    ON b.customer_id = c.id
+
+  LEFT JOIN schedules s
+    ON b.schedule_id = s.id
+
+  LEFT JOIN routes r
+    ON s.route_id = r.id
+
+  LEFT JOIN transports t
+    ON s.transport_id = t.id
+
+  LEFT JOIN private_trip_bookings ptb
+    ON ptb.booking_id = b.id
+
+  LEFT JOIN private_trip_cities pc
+    ON ptb.city_id = pc.id
+
+  LEFT JOIN transports pt
+    ON ptb.transport_id = pt.id
 
   LEFT JOIN payments p
     ON p.id = (
@@ -78,10 +143,32 @@ const BOOKING_SELECT = `
 
 export class BookingModel {
 
-  // Mengambil semua booking reguler dan private trip.
+  // Mengambil seluruh data booking.
   static async getAll() {
     const [rows] = await pool.query(
-      `${BOOKING_SELECT} ORDER BY b.id DESC`
+      `${BOOKING_SELECT}
+       ORDER BY b.id DESC`
+    );
+
+    return rows;
+  }
+
+  // Mengambil riwayat booking berdasarkan user yang sedang login.
+  // Cocokkan lewat user_id customer ATAU email akun yang sama.
+  static async getHistoryByUser(userId: number) {
+    const [rows] = await pool.query(
+      `${BOOKING_SELECT}
+       WHERE (
+         c.user_id = ?
+         OR c.email = (
+           SELECT u.email
+           FROM users u
+           WHERE u.id = ?
+           LIMIT 1
+         )
+       )
+       ORDER BY b.id DESC`,
+      [userId, userId]
     );
 
     return rows;
@@ -90,14 +177,16 @@ export class BookingModel {
   // Mengambil detail booking berdasarkan kode booking.
   static async getByBookingCode(bookingCode: string) {
     const [rows]: any = await pool.query(
-      `${BOOKING_SELECT} WHERE b.booking_code = ? LIMIT 1`,
+      `${BOOKING_SELECT}
+       WHERE b.booking_code = ?
+       LIMIT 1`,
       [bookingCode]
     );
 
-    return rows.length ? rows[0] : null;
+    return rows.length > 0 ? rows[0] : null;
   }
 
-  // Menambahkan booking baru beserta pembayaran awal.
+  // Membuat booking reguler dan pembayaran awal.
   static async create(data: CreateBookingInput) {
     const connection = await pool.getConnection();
 
@@ -105,8 +194,7 @@ export class BookingModel {
       await connection.beginTransaction();
 
       const [result]: any = await connection.query(
-        `
-        INSERT INTO bookings (
+        `INSERT INTO bookings (
           booking_code,
           customer_id,
           schedule_id,
@@ -118,8 +206,7 @@ export class BookingModel {
           total_amount,
           booking_status,
           notes
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           data.booking_code,
           data.customer_id,
@@ -138,21 +225,19 @@ export class BookingModel {
       const paymentCode = `PAY-${data.booking_code}-${result.insertId}`;
 
       await connection.query(
-        `
-        INSERT INTO payments (
+        `INSERT INTO payments (
           payment_code,
           booking_id,
           payment_method,
           amount,
           status
-        ) VALUES (?, ?, ?, ?, ?)
-        `,
+        ) VALUES (?, ?, ?, ?, ?)`,
         [
           paymentCode,
           result.insertId,
           'bank_transfer',
           data.total_amount,
-          'pending'
+          'pending',
         ]
       );
 
@@ -175,7 +260,9 @@ export class BookingModel {
     status: string
   ): Promise<boolean> {
     const [result]: any = await pool.query(
-      'UPDATE bookings SET booking_status = ? WHERE booking_code = ?',
+      `UPDATE bookings
+       SET booking_status = ?
+       WHERE booking_code = ?`,
       [status, bookingCode]
     );
 

@@ -1,3 +1,4 @@
+
 import { Router } from 'express';
 
 import customerRoutes from './customerRoutes';
@@ -7,6 +8,7 @@ import dashboardRoutes from './dashboardRoutes';
 import paymentRoutes from './paymentRoutes';
 import privateTripRoutes from './privateTripRoutes';
 import mobilePrivateTripRoutes from './mobilePrivateTripRoutes';
+import mobileBookingRoutes from './mobileBookingRoutes';
 
 import { authMiddleware } from '../middlewares/authMiddleware';
 import { authorizeRoles } from '../middlewares/roleMiddleware';
@@ -34,8 +36,11 @@ router.use('/payments', ...adminOnly, paymentRoutes);
 // Route private trip khusus admin.
 router.use('/private-trip', ...adminOnly, privateTripRoutes);
 
-// Route private trip untuk pelanggan/user mobile (bukan khusus admin).
+// Route private trip untuk pelanggan/user mobile.
 router.use('/mobile/private-trips', mobilePrivateTripRoutes);
+
+// Route riwayat booking untuk pelanggan/user mobile.
+router.use('/mobile/bookings', mobileBookingRoutes);
 
 // Route customer yang sudah tersedia tetap dipakai.
 router.use('/customers', customerRoutes);

@@ -22,6 +22,7 @@ import scheduleRoutes from './routes/scheduleRoutes';
 
 // Mobile
 import mobileProfileRoutes from './routes/mobileProfileRoutes';
+import mobileBookingRoutes from './routes/mobileBookingRoutes';
 import { authMiddleware } from './middlewares/authMiddleware';
 import { authorizeRoles } from './middlewares/roleMiddleware';
 
@@ -133,6 +134,17 @@ app.use(
 );
 
 // ======================================================
+// MOBILE BOOKING HISTORY (reguler + private trip)
+// ======================================================
+
+app.use(
+  '/api/mobile/bookings',
+  authMiddleware,
+  authorizeRoles('user'),
+  mobileBookingRoutes
+);
+
+// ======================================================
 // PRIVATE TRIP MOBILE
 // ======================================================
 
@@ -164,7 +176,9 @@ app.get('/api/health', (_req, res) => {
 // 404 HANDLER
 // ======================================================
 
-app.use((_req, res) => {
+app.use((req, res) => {
+  console.warn(`404 Not Found: ${req.method} ${req.originalUrl}`);
+
   res.status(404).json({
     success: false,
     message: 'Endpoint API tidak ditemukan.',
@@ -209,23 +223,11 @@ const startServer = async () => {
       console.log('====================================');
       console.log('MARLIBU TRAVEL BACKEND');
       console.log('====================================');
-
-      console.log(
-        `Server berjalan di http://localhost:${PORT}`
-      );
-
-      console.log(
-        `API Health: http://localhost:${PORT}/api/health`
-      );
-
-      console.log(
-        `API Transport: http://localhost:${PORT}/api/transports`
-      );
-
-      console.log(
-        `API Payment: http://localhost:${PORT}/api/payments`
-      );
-
+      console.log(`Server berjalan di http://localhost:${PORT}`);
+      console.log(`API Health: http://localhost:${PORT}/api/health`);
+      console.log(`API Transport: http://localhost:${PORT}/api/transports`);
+      console.log(`API Payment: http://localhost:${PORT}/api/payments`);
+      console.log(`API Mobile Bookings: http://localhost:${PORT}/api/mobile/bookings`);
       console.log('====================================');
     });
   } catch (error) {

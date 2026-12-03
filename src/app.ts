@@ -1,4 +1,3 @@
-
 import express from 'express';
 import cors from 'cors';
 import path from 'path';
@@ -17,6 +16,7 @@ import transportRoutes from './routes/transportRoutes';
 import scheduleRoutes from './routes/scheduleRoutes';
 
 import mobileProfileRoutes from './routes/mobileProfileRoutes';
+import mobileBookingRoutes from './routes/mobileBookingRoutes';
 import privateTripRoutes from './routes/privateTripRoutes';
 import mobilePrivateTripRoutes from './routes/mobilePrivateTripRoutes';
 
@@ -33,7 +33,7 @@ const allowedOrigins = (
   process.env.FRONTEND_URL || 'http://localhost:3000'
 )
   .split(',')
-  .map((origin) => origin.trim())
+  .map((origin) => origin.trim().replace(/\/$/, ''))
   .filter(Boolean);
 
 // CORS
@@ -44,13 +44,15 @@ app.use(
         return callback(null, true);
       }
 
-      if (allowedOrigins.includes(origin)) {
+      const normalizedOrigin = origin.replace(/\/$/, '');
+
+      if (allowedOrigins.includes(normalizedOrigin)) {
         return callback(null, true);
       }
 
       if (
         process.env.NODE_ENV !== 'production' &&
-        /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)
+        /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(normalizedOrigin)
       ) {
         return callback(null, true);
       }
@@ -60,6 +62,8 @@ app.use(
       );
     },
     credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
   })
 );
 
@@ -104,6 +108,14 @@ app.use(
   authMiddleware,
   authorizeRoles('user'),
   mobileProfileRoutes
+);
+
+// Mobile Booking History
+app.use(
+  '/api/mobile/bookings',
+  authMiddleware,
+  authorizeRoles('user'),
+  mobileBookingRoutes
 );
 
 // Private Trip Mobile
