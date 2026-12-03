@@ -1,3 +1,4 @@
+
 import pool from '../config/db';
 
 export interface CreateBookingInput {
@@ -14,7 +15,7 @@ export interface CreateBookingInput {
   notes?: string | null;
 }
 
-// Query dasar: mendukung booking reguler dan private trip,
+// Query dasar untuk booking reguler dan private trip,
 // sekaligus mengambil informasi pembayaran terbaru.
 const BOOKING_SELECT = `
   SELECT
@@ -76,8 +77,8 @@ const BOOKING_SELECT = `
 `;
 
 export class BookingModel {
+
   // Mengambil semua booking reguler dan private trip.
-  // Termasuk informasi pelanggan, jadwal, armada, dan pembayaran terbaru.
   static async getAll() {
     const [rows] = await pool.query(
       `${BOOKING_SELECT} ORDER BY b.id DESC`
@@ -158,9 +159,11 @@ export class BookingModel {
       await connection.commit();
 
       return await this.getByBookingCode(data.booking_code);
+
     } catch (error) {
       await connection.rollback();
       throw error;
+
     } finally {
       connection.release();
     }
