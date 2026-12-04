@@ -1,4 +1,3 @@
-
 import { ResultSetHeader, RowDataPacket } from 'mysql2';
 import pool from '../config/db';
 
@@ -57,6 +56,8 @@ export interface CreatePaymentData {
   transaction_reference?: string | null;
 }
 
+// DIPERBAIKI: b.booking_type diganti IF(...) AS booking_type karena kolom
+// booking_type tidak ada di tabel bookings.
 const paymentSelect = `
   SELECT
     p.id,
@@ -73,7 +74,7 @@ const paymentSelect = `
     p.admin_note,
 
     b.booking_code,
-    b.booking_type,
+    IF(ptb.booking_id IS NOT NULL, 'private', 'regular') AS booking_type,
     b.booking_datetime,
     b.customer_id,
     b.schedule_id,

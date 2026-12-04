@@ -1,3 +1,4 @@
+
 import 'dotenv/config';
 
 import express from 'express';
@@ -84,8 +85,10 @@ app.use(
 // REQUEST BODY PARSER
 // ======================================================
 
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+// DIPERBAIKI: batas request dinaikkan menjadi 10 MB.
+// Diperlukan karena bukti pembayaran dikirim dalam bentuk base64.
+app.use(express.json({ limit: '10mb' }));
+app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
 // ======================================================
 // STATIC FILE UPLOAD

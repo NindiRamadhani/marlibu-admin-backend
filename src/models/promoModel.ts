@@ -1,4 +1,3 @@
-
 import pool from '../config/db';
 import { ResultSetHeader, RowDataPacket } from 'mysql2';
 
@@ -18,6 +17,13 @@ export interface Promo {
   status: 'active' | 'inactive' | 'expired';
   created_at?: string;
   updated_at?: string;
+}
+
+// BARU: promo + penanda periode (dihitung oleh MySQL supaya tidak
+// bentrok zona waktu antara Node.js dan database)
+export interface PromoWithValidity extends Promo {
+  is_started: number;
+  is_not_ended: number;
 }
 
 export type CreatePromo = Omit<
@@ -48,6 +54,70 @@ export class PromoModel {
     }
 
     return rows[0] as Promo;
+  }
+
+  // BARU: mengambil promo berdasarkan kode (tidak peka huruf besar/kecil)
+  static async getByCode(code: string): Promise<PromoWithValidity | null> {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT *,
+              (starts_at <= NOW()) AS is_started,
+              (ends_at >= NOW()) AS is_not_ended
+       FROM promos
+       WHERE UPPER(TRIM(promo_code)) = UPPER(TRIM(?))
+       LIMIT 1`,
+      [code]
+    );
+
+    if (rows.length === 0) {
+      return null;
+    }
+
+    return rows[0] as PromoWithValidity;
+  }
+
+  // BARU: jumlah pemakaian promo (booking batal/refund tidak dihitung)
+  static async countUsage(promoId: number): Promise<number> {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT COUNT(*) AS total
+       FROM booking_promos bp
+       INNER JOIN bookings b ON b.id = bp.booking_id
+       WHERE bp.promo_id = ?
+         AND (
+           b.booking_status IS NULL
+           OR LOWER(TRIM(b.booking_status)) NOT IN ('cancelled', 'canceled', 'refunded')
+         )`,
+      [promoId]
+    );
+
+    return Number(rows[0]?.total ?? 0);
+  }
+
+  // BARU: jumlah pemakaian promo oleh satu akun pelanggan
+  // (pencocokan customer sama seperti riwayat booking: user_id atau email)
+  static async countUsageByUser(
+    promoId: number,
+    userId: number
+  ): Promise<number> {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT COUNT(*) AS total
+       FROM booking_promos bp
+       INNER JOIN bookings b ON b.id = bp.booking_id
+       INNER JOIN customers c ON c.id = b.customer_id
+       WHERE bp.promo_id = ?
+         AND (
+           c.user_id = ?
+           OR c.email = (
+             SELECT u.email FROM users u WHERE u.id = ? LIMIT 1
+           )
+         )
+         AND (
+           b.booking_status IS NULL
+           OR LOWER(TRIM(b.booking_status)) NOT IN ('cancelled', 'canceled', 'refunded')
+         )`,
+      [promoId, userId, userId]
+    );
+
+    return Number(rows[0]?.total ?? 0);
   }
 
   // Menambahkan promo

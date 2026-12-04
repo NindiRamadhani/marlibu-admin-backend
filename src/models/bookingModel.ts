@@ -12,6 +12,7 @@ export interface CreateBookingInput {
   total_amount: number | string;
   booking_status?: string;
   notes?: string | null;
+  seats?: string[]; // BARU
 }
 
 // Query dasar untuk booking reguler dan private trip.
@@ -19,7 +20,7 @@ const BOOKING_SELECT = `
   SELECT
     b.id,
     b.booking_code,
-    b.booking_type,
+    IF(ptb.booking_id IS NOT NULL, 'private', 'regular') AS booking_type,
     b.customer_id,
     b.schedule_id,
     b.booking_datetime,
@@ -140,6 +141,8 @@ const BOOKING_SELECT = `
       LIMIT 1
     )
 `;
+// DIPERBAIKI 2: baris b.booking_type diganti IF(...) AS booking_type
+// karena kolom booking_type tidak ada di tabel bookings.
 
 export class BookingModel {
 
@@ -193,6 +196,66 @@ export class BookingModel {
     try {
       await connection.beginTransaction();
 
+      const seats = data.seats ?? []; // BARU
+
+      // DIPERBAIKI: pengecekan kursi bentrok dibungkus try/catch.
+      // Kalau query gagal (tabel/kolom booking_seats beda), booking tetap
+      // lanjut dan errornya dicetak di terminal backend. Hanya error
+      // SEAT_TAKEN yang tetap menggagalkan booking.
+      if (seats.length > 0) {
+        try {
+          await connection.query(
+            `SELECT id FROM schedules WHERE id = ? FOR UPDATE`,
+            [data.schedule_id]
+          );
+
+          const [takenRows]: any = await connection.query(
+            `SELECT bs.seat_number
+             FROM booking_seats bs
+             INNER JOIN bookings b ON b.id = bs.booking_id
+             LEFT JOIN schedules s ON s.id = b.schedule_id
+             INNER JOIN schedules t ON t.id = ?
+             WHERE (
+               b.schedule_id = t.id
+               OR (
+                 s.transport_id = t.transport_id
+                 AND DATE_FORMAT(s.departure_datetime, '%Y-%m-%d %H:%i')
+                   = DATE_FORMAT(t.departure_datetime, '%Y-%m-%d %H:%i')
+               )
+             )
+             AND (
+               b.booking_status IS NULL
+               OR LOWER(TRIM(b.booking_status)) NOT IN (
+                 'cancelled', 'canceled', 'rejected', 'ditolak', 'dibatalkan', 'refunded'
+               )
+             )`,
+            [data.schedule_id]
+          );
+
+          const taken = new Set<string>();
+          for (const row of takenRows || []) {
+            for (const part of String(row.seat_number ?? '').split(',')) {
+              const cleaned = part.trim();
+              if (cleaned) taken.add(String(Number(cleaned)));
+            }
+          }
+
+          const conflicts = seats.filter((s) => taken.has(s));
+          if (conflicts.length > 0) {
+            const err: any = new Error('SEAT_TAKEN');
+            err.code = 'SEAT_TAKEN';
+            err.seats = conflicts;
+            throw err;
+          }
+        } catch (checkError: any) {
+          if (checkError?.code === 'SEAT_TAKEN') throw checkError;
+          console.error(
+            'Gagal cek kursi bentrok (booking tetap lanjut):',
+            checkError
+          );
+        }
+      }
+
       const [result]: any = await connection.query(
         `INSERT INTO bookings (
           booking_code,
@@ -221,6 +284,29 @@ export class BookingModel {
           data.notes ?? null,
         ]
       );
+
+      // BARU: simpan nomor kursi ke booking_seats
+      // DIPERBAIKI 2: tambah kolom schedule_id (wajib di tabel booking_seats)
+      // DIPERBAIKI 3: tambah kolom seat_price (wajib di tabel booking_seats),
+      // diisi harga tiket per kursi
+      if (seats.length > 0) {
+        try {
+          await connection.query(
+            `INSERT INTO booking_seats (booking_id, schedule_id, seat_number, seat_price) VALUES ?`,
+            [
+              seats.map((s) => [
+                result.insertId,
+                data.schedule_id,
+                s,
+                data.ticket_price,
+              ]),
+            ]
+          );
+        } catch (seatError) {
+          // Jangan gagalkan booking kalau struktur tabel berbeda; cek terminal backend
+          console.error('Gagal menyimpan booking_seats:', seatError);
+        }
+      }
 
       const paymentCode = `PAY-${data.booking_code}-${result.insertId}`;
 

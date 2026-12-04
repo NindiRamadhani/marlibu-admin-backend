@@ -68,8 +68,11 @@ app.use(
 );
 
 // Request Body Parser
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+// DIPERBAIKI: batas dinaikkan dari 100 KB (bawaan) menjadi 10 MB karena bukti
+// pembayaran dikirim sebagai base64 (file 5 MB menjadi sekitar 6,7 MB).
+// Batas 5 MB untuk file aslinya dicek di paymentController.
+app.use(express.json({ limit: '10mb' }));
+app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
 // Akses file upload
 app.use(
@@ -136,6 +139,26 @@ app.use((_req, res) => {
     message: 'API endpoint not found!',
   });
 });
+
+// DIPERBAIKI: request yang melebihi batas body dijawab 413 dengan pesan jelas
+// (sebelumnya jatuh ke errorHandler dan menjadi 500 umum).
+app.use(
+  (
+    err: any,
+    _req: express.Request,
+    res: express.Response,
+    next: express.NextFunction
+  ) => {
+    if (err?.type === 'entity.too.large') {
+      res.status(413).json({
+        success: false,
+        message: 'Ukuran file terlalu besar. Maksimal 5 MB.',
+      });
+      return;
+    }
+    next(err);
+  }
+);
 
 // Global Error Handler
 app.use(errorHandler);

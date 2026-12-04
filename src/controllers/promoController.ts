@@ -1,4 +1,3 @@
-
 import { Request, Response } from 'express';
 import { PromoModel, CreatePromo } from '../models/promoModel';
 
@@ -66,6 +65,152 @@ const validatePromo = (data: any): string | null => {
   }
 
   return null;
+};
+
+// BARU: balasan penolakan promo dengan kode alasan (reason)
+// supaya aplikasi bisa menampilkan pesan sendiri.
+const rejectPromo = (
+  res: Response,
+  status: number,
+  reason: string,
+  message: string,
+  extra: Record<string, unknown> = {}
+): void => {
+  res.status(status).json({
+    success: false,
+    reason,
+    message,
+    ...extra,
+  });
+};
+
+// BARU: memvalidasi kode promo dari aplikasi pelanggan
+export const validatePromoCode = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const code = String(req.body.code ?? req.body.promo_code ?? '').trim();
+    const subtotal = Number(req.body.subtotal ?? req.body.total_amount ?? 0);
+
+    if (!code) {
+      rejectPromo(res, 400, 'EMPTY_CODE', 'Kode promo wajib diisi');
+      return;
+    }
+
+    if (!Number.isFinite(subtotal) || subtotal <= 0) {
+      rejectPromo(res, 400, 'INVALID_AMOUNT', 'Total belanja tidak valid');
+      return;
+    }
+
+    const promo = await PromoModel.getByCode(code);
+
+    if (!promo) {
+      rejectPromo(res, 404, 'NOT_FOUND', 'Kode promo tidak ditemukan');
+      return;
+    }
+
+    if (promo.status === 'expired') {
+      rejectPromo(res, 400, 'EXPIRED', 'Promo sudah kedaluwarsa');
+      return;
+    }
+
+    if (promo.status !== 'active') {
+      rejectPromo(res, 400, 'INACTIVE', 'Promo sedang tidak aktif');
+      return;
+    }
+
+    if (!Number(promo.is_started)) {
+      rejectPromo(res, 400, 'NOT_STARTED', 'Promo belum mulai berlaku');
+      return;
+    }
+
+    if (!Number(promo.is_not_ended)) {
+      rejectPromo(res, 400, 'EXPIRED', 'Promo sudah kedaluwarsa');
+      return;
+    }
+
+    const minPurchase = Number(promo.min_purchase ?? 0);
+    if (subtotal < minPurchase) {
+      rejectPromo(res, 400, 'MIN_PURCHASE', 'Belum memenuhi minimum belanja', {
+        min_purchase: minPurchase,
+      });
+      return;
+    }
+
+    // Kuota total promo. Dibaca dari booking_promos; kalau tabel promos
+    // juga punya kolom used_count, nilai yang lebih besar yang dipakai.
+    const usageLimit =
+      promo.usage_limit == null ? null : Number(promo.usage_limit);
+    if (usageLimit !== null && usageLimit > 0) {
+      const usedFromBookings = await PromoModel.countUsage(promo.id);
+      const usedFromColumn = Number((promo as any).used_count ?? 0);
+      const used = Math.max(usedFromBookings, usedFromColumn);
+
+      if (used >= usageLimit) {
+        rejectPromo(res, 400, 'QUOTA_FULL', 'Kuota promo sudah penuh');
+        return;
+      }
+    }
+
+    // Batas pemakaian per pelanggan
+    const perCustomerLimit =
+      promo.per_customer_limit == null
+        ? null
+        : Number(promo.per_customer_limit);
+    const userId = Number((req as any).user?.id ?? 0);
+
+    if (perCustomerLimit !== null && perCustomerLimit > 0 && userId > 0) {
+      const usedByUser = await PromoModel.countUsageByUser(promo.id, userId);
+
+      if (usedByUser >= perCustomerLimit) {
+        rejectPromo(
+          res,
+          400,
+          'CUSTOMER_LIMIT',
+          'Batas pemakaian promo untuk akun ini sudah tercapai'
+        );
+        return;
+      }
+    }
+
+    // Hitung besar diskon
+    let discount =
+      promo.discount_type === 'percentage'
+        ? Math.round((subtotal * Number(promo.discount_value)) / 100)
+        : Math.round(Number(promo.discount_value));
+
+    const maxDiscount =
+      promo.max_discount == null ? null : Number(promo.max_discount);
+    if (maxDiscount !== null && maxDiscount > 0 && discount > maxDiscount) {
+      discount = Math.round(maxDiscount);
+    }
+
+    discount = Math.min(Math.max(discount, 0), subtotal);
+
+    res.status(200).json({
+      success: true,
+      message: 'Kode promo bisa dipakai',
+      data: {
+        promo_id: promo.id,
+        code: promo.promo_code,
+        promo_code: promo.promo_code,
+        promo_name: promo.promo_name,
+        discount_type: promo.discount_type,
+        discount_value: Number(promo.discount_value),
+        max_discount: maxDiscount,
+        discount_amount: discount,
+        total_after_discount: subtotal - discount,
+      },
+    });
+  } catch (error) {
+    console.error('Validate promo error:', error);
+
+    res.status(500).json({
+      success: false,
+      message: 'Gagal memeriksa kode promo',
+    });
+  }
 };
 
 // Mengambil semua promo

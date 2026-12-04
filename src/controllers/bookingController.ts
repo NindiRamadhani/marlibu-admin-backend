@@ -228,6 +228,18 @@ export const createBooking = async (req: Request, res: Response) => {
         ? req.body.notes
         : detailCatatan || null;
 
+    // BARU: ambil nomor kursi dari request Flutter (seats / seat_numbers / seat_number)
+    const rawSeats =
+      req.body.seats ?? req.body.seat_numbers ?? req.body.seat_number ?? [];
+    const seatList: string[] = Array.from(
+      new Set(
+        (Array.isArray(rawSeats) ? rawSeats : String(rawSeats).split(','))
+          .map((s: any) => String(s).trim())
+          .filter((s: string) => /^\d+$/.test(s))
+          .map((s: string) => String(Number(s)))
+      )
+    );
+
     const created = await BookingModel.create({
       booking_code: bookingCodeToUse,
       customer_id: Number(resolvedCustomerId),
@@ -245,6 +257,7 @@ export const createBooking = async (req: Request, res: Response) => {
       total_amount: totalAmountRaw,
       booking_status: statusToUse,
       notes: notesToUse,
+      seats: seatList, // BARU
     });
 
     const responseData =
@@ -268,6 +281,15 @@ export const createBooking = async (req: Request, res: Response) => {
     });
   } catch (error: any) {
     console.error('Gagal menambahkan booking:', error);
+
+    // BARU: kursi sudah dipesan orang lain
+    if (error?.code === 'SEAT_TAKEN') {
+      res.status(409).json({
+        success: false,
+        message: `Kursi ${(error.seats ?? []).join(', ')} sudah dipesan orang lain. Silakan pilih kursi lain.`,
+      });
+      return;
+    }
 
     if (error?.code === 'ER_DUP_ENTRY') {
       res.status(409).json({

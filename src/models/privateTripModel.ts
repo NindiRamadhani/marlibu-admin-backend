@@ -1,4 +1,3 @@
-
 import { randomBytes } from 'crypto';
 import type { PoolConnection } from 'mysql2/promise';
 import pool from '../config/db';
@@ -91,6 +90,15 @@ const BOOKING_SELECT = `
     t.vehicle_type,
     t.plate_number,
     t.capacity,
+
+    -- BARU: ID pembayaran terakhir, dibutuhkan layar pembayaran di aplikasi
+    (
+      SELECT p.id
+      FROM payments p
+      WHERE p.booking_id = b.id
+      ORDER BY p.id DESC
+      LIMIT 1
+    ) AS payment_id,
 
     (
       SELECT p.status
@@ -378,6 +386,9 @@ export class PrivateTripModel {
       passenger_count: Number(booking.passenger_count),
       capacity: Number(booking.capacity),
       destinations: booking.destinations ?? '',
+      // BARU: payment_id sebagai angka (null kalau belum ada)
+      payment_id:
+        booking.payment_id != null ? Number(booking.payment_id) : null,
     }));
   }
 

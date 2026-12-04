@@ -13,6 +13,20 @@ const allowedMethods = [
   'other',
 ];
 
+// DIPERBAIKI: batas ukuran bukti pembayaran 5 MB
+const MAX_PROOF_BYTES = 5 * 1024 * 1024;
+
+// Memperkirakan ukuran file asli dari string base64 / data URL.
+function estimateProofBytes(value: string): number {
+  const commaIdx = value.indexOf(',');
+  const base64 =
+    value.startsWith('data:') && commaIdx >= 0
+      ? value.slice(commaIdx + 1)
+      : value;
+  const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
+  return Math.floor((base64.length * 3) / 4) - padding;
+}
+
 export const getAllPayments = async (
   req: Request,
   res: Response
@@ -118,6 +132,18 @@ export const createPayment = async (
       res.status(400).json({
         success: false,
         message: 'Bukti atau referensi transaksi tidak valid',
+      });
+      return;
+    }
+
+    // DIPERBAIKI: tolak bukti pembayaran yang lebih dari 5 MB
+    if (
+      typeof proof_url === 'string' &&
+      estimateProofBytes(proof_url) > MAX_PROOF_BYTES
+    ) {
+      res.status(413).json({
+        success: false,
+        message: 'Ukuran bukti pembayaran maksimal 5 MB',
       });
       return;
     }

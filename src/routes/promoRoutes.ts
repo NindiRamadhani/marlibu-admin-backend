@@ -1,4 +1,3 @@
-
 import { Router } from 'express';
 
 import {
@@ -7,9 +6,15 @@ import {
   createPromo,
   updatePromo,
   deletePromo,
+  validatePromoCode,
 } from '../controllers/promoController';
 
+import { authMiddleware } from '../middlewares/authMiddleware';
+
 const router = Router();
+
+// BARU: validasi kode promo oleh pelanggan (wajib login)
+router.post('/validate', authMiddleware, validatePromoCode);
 
 // Mengambil semua promo
 router.get('/', getAllPromos);
