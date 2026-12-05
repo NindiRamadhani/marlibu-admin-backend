@@ -3,6 +3,7 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import cors from 'cors';
+import multer from 'multer';
 
 import { testDbConnection } from './config/db';
 
@@ -33,7 +34,7 @@ import mobilePrivateTripRoutes from './routes/mobilePrivateTripRoutes';
 // Notification
 import notificationRoutes from './routes/notificationRoutes';
 
-// BARU (AI): asisten AI untuk aplikasi mobile
+// AI Assistant (Mobile)
 import aiRoutes from './routes/aiRoutes';
 
 const app = express();
@@ -87,8 +88,8 @@ app.use(
 // REQUEST BODY PARSER
 // ======================================================
 
-// DIPERBAIKI: batas request dinaikkan menjadi 10 MB.
-// Diperlukan karena bukti pembayaran dikirim dalam bentuk base64.
+// Batas request 10 MB.
+// Diperlukan karena bukti pembayaran reguler dikirim dalam bentuk base64.
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
@@ -161,7 +162,7 @@ app.use(
 );
 
 // ======================================================
-// BARU (AI): ASISTEN AI MOBILE
+// ASISTEN AI MOBILE
 // Hanya pengguna mobile yang sudah login (role 'user').
 // ======================================================
 
@@ -208,12 +209,64 @@ app.use((req, res) => {
 
 app.use(
   (
-    error: Error,
+    error: any,
     _req: express.Request,
     res: express.Response,
     _next: express.NextFunction
   ) => {
+    // Detail asli selalu tampil di terminal backend.
     console.error('Server Error:', error);
+
+    // Body JSON/base64 melebihi batas 10 MB
+    if (error?.type === 'entity.too.large') {
+      res.status(413).json({
+        success: false,
+        message: 'Ukuran file terlalu besar. Maksimal 5 MB.',
+      });
+      return;
+    }
+
+    // JSON rusak / tidak bisa diparse
+    if (error?.type === 'entity.parse.failed') {
+      res.status(400).json({
+        success: false,
+        message: 'Format data yang dikirim tidak valid.',
+      });
+      return;
+    }
+
+    // Error dari multer (ukuran file, nama field salah, dll.)
+    if (error instanceof multer.MulterError) {
+      res.status(400).json({
+        success: false,
+        message:
+          error.code === 'LIMIT_FILE_SIZE'
+            ? 'Ukuran file terlalu besar. Maksimal 5 MB.'
+            : `Upload file gagal (${error.code}).`,
+      });
+      return;
+    }
+
+    // Tipe file ditolak oleh fileFilter di uploadMiddleware
+    if (
+      typeof error?.message === 'string' &&
+      error.message.startsWith('Only JPG')
+    ) {
+      res.status(400).json({
+        success: false,
+        message: 'Format file harus JPG, PNG, WEBP, atau PDF.',
+      });
+      return;
+    }
+
+    // CORS ditolak
+    if (error?.message === 'Origin tidak diizinkan oleh CORS') {
+      res.status(403).json({
+        success: false,
+        message: error.message,
+      });
+      return;
+    }
 
     res.status(500).json({
       success: false,
@@ -245,7 +298,7 @@ const startServer = async () => {
       console.log(`API Transport: http://localhost:${PORT}/api/transports`);
       console.log(`API Payment: http://localhost:${PORT}/api/payments`);
       console.log(`API Mobile Bookings: http://localhost:${PORT}/api/mobile/bookings`);
-      console.log(`API Mobile AI: http://localhost:${PORT}/api/mobile/ai/chat`); // BARU (AI)
+      console.log(`API Mobile AI: http://localhost:${PORT}/api/mobile/ai/chat`);
       console.log('====================================');
     });
   } catch (error) {

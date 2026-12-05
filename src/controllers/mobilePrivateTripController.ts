@@ -1,4 +1,3 @@
-
 import { Request, Response } from 'express';
 import { PrivateTripModel } from '../models/privateTripModel';
 
@@ -148,6 +147,11 @@ export const createBooking = async (
       b.notes ?? ''
     ).trim();
 
+    // BARU: kode promo opsional
+    const promoCode = String(
+      b.promo_code ?? ''
+    ).trim();
+
     // ========================================================
     // 3. VALIDASI DATA BOOKING
     // ========================================================
@@ -277,6 +281,7 @@ export const createBooking = async (
       contact_name: contactName,
       contact_phone: contactPhone,
       notes: notes || null,
+      promo_code: promoCode || null,
     });
 
     // ========================================================

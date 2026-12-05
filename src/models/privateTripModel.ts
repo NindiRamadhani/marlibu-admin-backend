@@ -34,6 +34,8 @@ export interface CreatePrivateBookingInput {
   contact_name: string;
   contact_phone: string;
   notes: string | null;
+  // BARU: kode promo opsional (divalidasi ulang di server)
+  promo_code?: string | null;
 }
 
 // ============================================================
@@ -58,6 +60,17 @@ const BOOKING_SELECT = `
     b.booking_datetime,
     b.passenger_count,
     b.total_amount,
+    -- BARU: rincian diskon promo
+    b.subtotal,
+    b.discount_amount,
+    (
+      SELECT pr.promo_code
+      FROM booking_promos bp
+      INNER JOIN promos pr ON pr.id = bp.promo_id
+      WHERE bp.booking_id = b.id
+      ORDER BY bp.id DESC
+      LIMIT 1
+    ) AS promo_code,
     b.notes,
 
     c.customer_code,
@@ -383,6 +396,10 @@ export class PrivateTripModel {
       city_id: Number(booking.city_id),
       transport_id: Number(booking.transport_id),
       total_amount: Number(booking.total_amount),
+      // BARU: DECIMAL dari MySQL berupa string, ubah ke angka
+      subtotal: Number(booking.subtotal ?? booking.total_amount),
+      discount_amount: Number(booking.discount_amount ?? 0),
+      promo_code: booking.promo_code ?? null,
       passenger_count: Number(booking.passenger_count),
       capacity: Number(booking.capacity),
       destinations: booking.destinations ?? '',
@@ -493,6 +510,129 @@ export class PrivateTripModel {
         Number(unitRows[0].private_trip_surcharge);
 
       // ------------------------------------------------------
+      // 4b. BARU: validasi & hitung promo (di dalam transaksi
+      //     yang sama supaya kuota tidak bisa terlewati)
+      // ------------------------------------------------------
+
+      let discountAmount = 0;
+      let promoId: number | null = null;
+
+      const promoCode = String(input.promo_code ?? '').trim();
+
+      if (promoCode) {
+        // Kunci baris promo sampai transaksi selesai
+        const [promoRows]: any = await conn.query(
+          `SELECT *,
+                  (starts_at <= NOW()) AS is_started,
+                  (ends_at >= NOW()) AS is_not_ended
+           FROM promos
+           WHERE UPPER(TRIM(promo_code)) = UPPER(TRIM(?))
+           LIMIT 1
+           FOR UPDATE`,
+          [promoCode]
+        );
+
+        if (!promoRows.length) {
+          throw badRequest('Kode promo tidak ditemukan.');
+        }
+
+        const promo = promoRows[0];
+
+        if (promo.status === 'expired' || !Number(promo.is_not_ended)) {
+          throw badRequest('Promo sudah kedaluwarsa.');
+        }
+
+        if (promo.status !== 'active') {
+          throw badRequest('Promo sedang tidak aktif.');
+        }
+
+        if (!Number(promo.is_started)) {
+          throw badRequest('Promo belum mulai berlaku.');
+        }
+
+        if (total < Number(promo.min_purchase ?? 0)) {
+          throw badRequest('Belum memenuhi minimum belanja promo.');
+        }
+
+        // Kuota total promo
+        if (promo.usage_limit != null && Number(promo.usage_limit) > 0) {
+          const [usedRows]: any = await conn.query(
+            `SELECT COUNT(*) AS total
+             FROM booking_promos bp
+             INNER JOIN bookings b ON b.id = bp.booking_id
+             WHERE bp.promo_id = ?
+               AND (
+                 b.booking_status IS NULL
+                 OR LOWER(TRIM(b.booking_status))
+                    NOT IN ('cancelled', 'canceled', 'refunded')
+               )`,
+            [promo.id]
+          );
+
+          if (Number(usedRows[0]?.total ?? 0) >= Number(promo.usage_limit)) {
+            throw badRequest('Kuota promo sudah penuh.');
+          }
+        }
+
+        // Batas pemakaian per akun
+        if (
+          promo.per_customer_limit != null &&
+          Number(promo.per_customer_limit) > 0
+        ) {
+          const [userUsedRows]: any = await conn.query(
+            `SELECT COUNT(*) AS total
+             FROM booking_promos bp
+             INNER JOIN bookings b ON b.id = bp.booking_id
+             INNER JOIN customers c ON c.id = b.customer_id
+             WHERE bp.promo_id = ?
+               AND (
+                 c.user_id = ?
+                 OR c.email = (
+                   SELECT u.email FROM users u WHERE u.id = ? LIMIT 1
+                 )
+               )
+               AND (
+                 b.booking_status IS NULL
+                 OR LOWER(TRIM(b.booking_status))
+                    NOT IN ('cancelled', 'canceled', 'refunded')
+               )`,
+            [promo.id, input.user_id, input.user_id]
+          );
+
+          if (
+            Number(userUsedRows[0]?.total ?? 0) >=
+            Number(promo.per_customer_limit)
+          ) {
+            throw badRequest(
+              'Batas pemakaian promo untuk akun ini sudah tercapai.'
+            );
+          }
+        }
+
+        // Hitung diskon (rumus sama dengan POST /api/promos/validate)
+        let discount =
+          promo.discount_type === 'percentage'
+            ? Math.round((total * Number(promo.discount_value)) / 100)
+            : Math.round(Number(promo.discount_value));
+
+        const maxDiscount =
+          promo.max_discount == null ? null : Number(promo.max_discount);
+
+        if (maxDiscount !== null && maxDiscount > 0 && discount > maxDiscount) {
+          discount = Math.round(maxDiscount);
+        }
+
+        // Total akhir minimal Rp1 supaya alur pembayaran tetap valid
+        discountAmount = Math.min(
+          Math.max(discount, 0),
+          Math.max(total - 1, 0)
+        );
+        promoId = Number(promo.id);
+      }
+
+      const finalTotal = total - discountAmount;
+
+      // ------------------------------------------------------
       // 5. Cari customer berdasarkan user login
       // ------------------------------------------------------
 
@@ -583,7 +723,7 @@ export class PrivateTripModel {
              booking_status,
              notes
            )
-         VALUES (?, ?, NULL, 'private', ?, ?, ?, ?, 0, ?, 'pending', ?)`,
+         VALUES (?, ?, NULL, 'private', ?, ?, ?, ?, ?, ?, 'pending', ?)`,
         [
           bookingCode,
           customerId,
@@ -591,12 +731,23 @@ export class PrivateTripModel {
           input.passenger_count,
           total,
           total,
-          total,
+          discountAmount,
+          finalTotal,
           input.notes,
         ]
       );
 
       const bookingId = Number(bookingResult.insertId);
+
+      // BARU: catat pemakaian promo
+      if (promoId !== null && discountAmount > 0) {
+        await conn.query(
+          `INSERT INTO booking_promos
+             (booking_id, promo_id, discount_amount)
+           VALUES (?, ?, ?)`,
+          [bookingId, promoId, discountAmount]
+        );
+      }
 
       // ------------------------------------------------------
       // 8. Simpan detail Private Trip
@@ -646,7 +797,7 @@ export class PrivateTripModel {
         [
           `PAY-${bookingCode}-${bookingId}`,
           bookingId,
-          total,
+          finalTotal,
         ]
       );
 
