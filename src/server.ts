@@ -1,4 +1,3 @@
-
 import 'dotenv/config';
 
 import express from 'express';
@@ -33,6 +32,9 @@ import mobilePrivateTripRoutes from './routes/mobilePrivateTripRoutes';
 
 // Notification
 import notificationRoutes from './routes/notificationRoutes';
+
+// BARU (AI): asisten AI untuk aplikasi mobile
+import aiRoutes from './routes/aiRoutes';
 
 const app = express();
 
@@ -159,6 +161,18 @@ app.use(
 );
 
 // ======================================================
+// BARU (AI): ASISTEN AI MOBILE
+// Hanya pengguna mobile yang sudah login (role 'user').
+// ======================================================
+
+app.use(
+  '/api/mobile/ai',
+  authMiddleware,
+  authorizeRoles('user'),
+  aiRoutes
+);
+
+// ======================================================
 // NOTIFICATION
 // ======================================================
 
@@ -231,6 +245,7 @@ const startServer = async () => {
       console.log(`API Transport: http://localhost:${PORT}/api/transports`);
       console.log(`API Payment: http://localhost:${PORT}/api/payments`);
       console.log(`API Mobile Bookings: http://localhost:${PORT}/api/mobile/bookings`);
+      console.log(`API Mobile AI: http://localhost:${PORT}/api/mobile/ai/chat`); // BARU (AI)
       console.log('====================================');
     });
   } catch (error) {
