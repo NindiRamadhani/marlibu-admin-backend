@@ -29,6 +29,26 @@ export const NotificationModel = {
     return result;
   },
 
+  // BARU: kirim satu notifikasi yang sama ke semua pelanggan (role 'user')
+  async broadcastToUsers(input: Omit<NotificationInput, 'user_id'>) {
+    const [result]: any = await pool.query(
+      `INSERT INTO notifications
+         (user_id, category, title, message, action, ref_type, ref_id)
+       SELECT id, ?, ?, ?, ?, ?, ?
+       FROM users
+       WHERE role = 'user'`,
+      [
+        input.category ?? 'Informasi',
+        input.title,
+        input.message,
+        input.action ?? null,
+        input.ref_type ?? null,
+        input.ref_id ?? null,
+      ]
+    );
+    return result;
+  },
+
   async getByUser(userId: number, limit = 50) {
     const [rows]: any = await pool.query(
       `SELECT id, category, title, message, action, ref_type, ref_id, is_read, created_at

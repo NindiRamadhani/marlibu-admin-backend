@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { PromoModel, CreatePromo } from '../models/promoModel';
+import { NotificationModel } from '../models/notificationModel'; // BARU
 
 // Validasi data promo
 const validatePromo = (data: any): string | null => {
@@ -67,7 +68,52 @@ const validatePromo = (data: any): string | null => {
   return null;
 };
 
-// BARU: balasan penolakan promo dengan kode alasan (reason)
+// BARU: format angka rupiah, contoh 20000 -> "Rp 20.000"
+const formatRupiahText = (n: number): string => {
+  const s = String(Math.round(n));
+  let out = '';
+  for (let i = 0; i < s.length; i++) {
+    if (i > 0 && (s.length - i) % 3 === 0) out += '.';
+    out += s[i];
+  }
+  return `Rp ${out}`;
+};
+
+// BARU: kirim notifikasi promo baru ke semua pelanggan.
+// Dibungkus try/catch supaya kegagalan notifikasi tidak menggagalkan promo.
+const notifyNewPromo = async (
+  promoId: number,
+  data: CreatePromo
+): Promise<void> => {
+  try {
+    // Hanya promo aktif dan belum berakhir yang diumumkan
+    if (data.status !== 'active') return;
+    if (new Date(data.ends_at).getTime() <= Date.now()) return;
+
+    const diskonText =
+      data.discount_type === 'percentage'
+        ? `${data.discount_value}%`
+        : formatRupiahText(data.discount_value);
+
+    const berlakuSampai = new Date(data.ends_at).toLocaleDateString('id-ID', {
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+    });
+
+    await NotificationModel.broadcastToUsers({
+      category: 'Promo',
+      title: `Promo Baru: ${data.promo_name}`,
+      message: `Dapatkan diskon ${diskonText} dengan kode ${data.promo_code}. Berlaku sampai ${berlakuSampai}.`,
+      ref_type: 'promo',
+      ref_id: promoId,
+    });
+  } catch (notifError) {
+    console.error('Gagal mengirim notifikasi promo baru:', notifError);
+  }
+};
+
+// Balasan penolakan promo dengan kode alasan (reason)
 // supaya aplikasi bisa menampilkan pesan sendiri.
 const rejectPromo = (
   res: Response,
@@ -84,7 +130,7 @@ const rejectPromo = (
   });
 };
 
-// BARU: memvalidasi kode promo dari aplikasi pelanggan
+// Memvalidasi kode promo dari aplikasi pelanggan
 export const validatePromoCode = async (
   req: Request,
   res: Response
@@ -213,6 +259,59 @@ export const validatePromoCode = async (
   }
 };
 
+// BARU: daftar promo aktif untuk halaman Home aplikasi (tanpa login).
+// Hanya data yang aman ditampilkan; hitungan pemakaian tidak dikirim.
+export const getActivePromos = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const promos = await PromoModel.getActive();
+    const result: Array<Record<string, unknown>> = [];
+
+    for (const promo of promos) {
+      // Lewati promo yang kuotanya sudah penuh (aturan sama dengan validasi)
+      const usageLimit =
+        promo.usage_limit == null ? null : Number(promo.usage_limit);
+
+      if (usageLimit !== null && usageLimit > 0) {
+        const usedFromBookings = await PromoModel.countUsage(promo.id);
+        const usedFromColumn = Number((promo as any).used_count ?? 0);
+
+        if (Math.max(usedFromBookings, usedFromColumn) >= usageLimit) {
+          continue;
+        }
+      }
+
+      result.push({
+        id: promo.id,
+        promo_code: promo.promo_code,
+        promo_name: promo.promo_name,
+        description: promo.description,
+        discount_type: promo.discount_type,
+        discount_value: Number(promo.discount_value),
+        max_discount:
+          promo.max_discount == null ? null : Number(promo.max_discount),
+        min_purchase: Number(promo.min_purchase ?? 0),
+        ends_at: promo.ends_at,
+      });
+    }
+
+    res.status(200).json({
+      success: true,
+      message: 'Daftar promo aktif berhasil diambil',
+      data: result,
+    });
+  } catch (error) {
+    console.error('Get active promos error:', error);
+
+    res.status(500).json({
+      success: false,
+      message: 'Gagal mengambil daftar promo aktif',
+    });
+  }
+};
+
 // Mengambil semua promo
 export const getAllPromos = async (
   req: Request,
@@ -329,6 +428,9 @@ export const createPromo = async (
     }
 
     const promoId = await PromoModel.create(data);
+
+    // BARU: umumkan promo baru ke notifikasi semua pelanggan
+    await notifyNewPromo(Number(promoId), data);
 
     res.status(201).json({
       success: true,

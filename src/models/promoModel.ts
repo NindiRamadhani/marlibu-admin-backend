@@ -19,7 +19,7 @@ export interface Promo {
   updated_at?: string;
 }
 
-// BARU: promo + penanda periode (dihitung oleh MySQL supaya tidak
+// Promo + penanda periode (dihitung oleh MySQL supaya tidak
 // bentrok zona waktu antara Node.js dan database)
 export interface PromoWithValidity extends Promo {
   is_started: number;
@@ -56,7 +56,7 @@ export class PromoModel {
     return rows[0] as Promo;
   }
 
-  // BARU: mengambil promo berdasarkan kode (tidak peka huruf besar/kecil)
+  // Mengambil promo berdasarkan kode (tidak peka huruf besar/kecil)
   static async getByCode(code: string): Promise<PromoWithValidity | null> {
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT *,
@@ -75,7 +75,23 @@ export class PromoModel {
     return rows[0] as PromoWithValidity;
   }
 
-  // BARU: jumlah pemakaian promo (booking batal/refund tidak dihitung)
+  // BARU: promo yang berstatus aktif dan sedang dalam periode berlaku.
+  // Perbandingan tanggal dilakukan MySQL (NOW()) supaya tidak bentrok
+  // zona waktu dengan Node.js atau jam HP.
+  static async getActive(): Promise<Promo[]> {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT *
+       FROM promos
+       WHERE status = 'active'
+         AND starts_at <= NOW()
+         AND ends_at >= NOW()
+       ORDER BY ends_at ASC, id DESC`
+    );
+
+    return rows as Promo[];
+  }
+
+  // Jumlah pemakaian promo (booking batal/refund tidak dihitung)
   static async countUsage(promoId: number): Promise<number> {
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT COUNT(*) AS total
@@ -92,7 +108,7 @@ export class PromoModel {
     return Number(rows[0]?.total ?? 0);
   }
 
-  // BARU: jumlah pemakaian promo oleh satu akun pelanggan
+  // Jumlah pemakaian promo oleh satu akun pelanggan
   // (pencocokan customer sama seperti riwayat booking: user_id atau email)
   static async countUsageByUser(
     promoId: number,

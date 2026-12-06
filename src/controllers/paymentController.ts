@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import pool from '../config/db';
 import { PaymentModel } from '../models/paymentModel';
+import { NotificationModel } from '../models/notificationModel'; // BARU
 
 const allowedStatuses = ['pending', 'verified', 'rejected'];
 
@@ -25,6 +26,89 @@ function estimateProofBytes(value: string): number {
       : value;
   const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
   return Math.floor((base64.length * 3) / 4) - padding;
+}
+
+// BARU: mencari user (akun login) pemilik booking.
+// Cocokkan lewat customers.user_id, lalu cadangan lewat email customer.
+async function findBookingOwnerUserId(
+  bookingId: number
+): Promise<number | null> {
+  const [rows]: any = await pool.query(
+    `SELECT c.user_id, c.email
+     FROM bookings b
+     LEFT JOIN customers c ON c.id = b.customer_id
+     WHERE b.id = ?
+     LIMIT 1`,
+    [bookingId]
+  );
+
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+
+  const userId = Number(rows[0].user_id ?? 0);
+  if (userId > 0) return userId;
+
+  const email = String(rows[0].email ?? '').trim();
+  if (!email) return null;
+
+  const [userRows]: any = await pool.query(
+    `SELECT id FROM users WHERE email = ? LIMIT 1`,
+    [email]
+  );
+
+  if (Array.isArray(userRows) && userRows.length > 0) {
+    const id = Number(userRows[0].id);
+    return id > 0 ? id : null;
+  }
+
+  return null;
+}
+
+// BARU: mengirim notifikasi hasil verifikasi pembayaran ke penumpang.
+// Dibungkus try/catch supaya kegagalan notifikasi tidak menggagalkan
+// proses acc/tolak yang sudah berhasil.
+async function notifyPaymentResult(
+  bookingId: number,
+  bookingCode: string | null | undefined,
+  status: 'verified' | 'rejected',
+  adminNote: string | null
+): Promise<void> {
+  try {
+    const userId = await findBookingOwnerUserId(bookingId);
+
+    if (!userId) {
+      console.warn(
+        `Notifikasi pembayaran dilewati: user pemilik booking ${bookingId} tidak ditemukan`
+      );
+      return;
+    }
+
+    const kode = bookingCode ? ` ${bookingCode}` : '';
+
+    if (status === 'verified') {
+      await NotificationModel.create({
+        user_id: userId,
+        category: 'Informasi',
+        title: 'Pembayaran Dikonfirmasi',
+        message: `Pembayaran untuk booking${kode} sudah dikonfirmasi admin. Pesananmu berhasil, selamat menikmati perjalanan!`,
+        ref_type: 'booking',
+        ref_id: bookingId,
+      });
+      return;
+    }
+
+    await NotificationModel.create({
+      user_id: userId,
+      category: 'Informasi',
+      title: 'Pembayaran Ditolak',
+      message: adminNote
+        ? `Pembayaran untuk booking${kode} ditolak admin. Alasan: ${adminNote}`
+        : `Pembayaran untuk booking${kode} ditolak admin. Silakan unggah ulang bukti pembayaran yang valid.`,
+      ref_type: 'booking',
+      ref_id: bookingId,
+    });
+  } catch (error) {
+    console.error('Gagal membuat notifikasi pembayaran:', error);
+  }
 }
 
 export const getAllPayments = async (
@@ -318,6 +402,21 @@ export const updatePaymentStatus = async (
       await pool.query(
         'UPDATE bookings SET booking_status = ? WHERE id = ?',
         ['confirmed', payment.booking_id]
+      );
+    }
+
+    // BARU: kirim notifikasi ke penumpang saat pembayaran di-acc atau ditolak.
+    // Tidak di-await agar respons ke admin tidak tertunda, dan kegagalannya
+    // tidak mempengaruhi hasil acc.
+    if (
+      (status === 'verified' || status === 'rejected') &&
+      payment.booking_id
+    ) {
+      void notifyPaymentResult(
+        payment.booking_id,
+        payment.booking_code,
+        status,
+        adminNote?.trim() || null
       );
     }
 

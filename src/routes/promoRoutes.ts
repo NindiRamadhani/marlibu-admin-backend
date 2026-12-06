@@ -2,6 +2,7 @@ import { Router } from 'express';
 
 import {
   getAllPromos,
+  getActivePromos,
   getPromoById,
   createPromo,
   updatePromo,
@@ -13,8 +14,11 @@ import { authMiddleware } from '../middlewares/authMiddleware';
 
 const router = Router();
 
-// BARU: validasi kode promo oleh pelanggan (wajib login)
+// Validasi kode promo oleh pelanggan (wajib login)
 router.post('/validate', authMiddleware, validatePromoCode);
+
+// BARU: promo aktif untuk halaman Home (harus di atas '/:id')
+router.get('/active', getActivePromos);
 
 // Mengambil semua promo
 router.get('/', getAllPromos);
