@@ -1,4 +1,3 @@
-
 import { Router } from 'express';
 
 import {
@@ -9,6 +8,7 @@ import {
   deleteCity,
   getPrivateBookings,
   getPrivateBookingByCode,
+  approvePrivateBooking,
 } from '../controllers/privateTripController';
 
 import { uploadPrivateTripImage } from '../middlewares/upload.middleware';
@@ -54,5 +54,13 @@ router.get('/bookings', getPrivateBookings);
 
 // Mengambil detail pesanan berdasarkan kode booking
 router.get('/bookings/:bookingCode', getPrivateBookingByCode);
+
+// Menyetujui (ACC) pesanan Private Trip & mengirim notifikasi ke user
+router.patch(
+  '/bookings/:bookingCode/approve',
+  // authenticate,
+  // authorizeAdmin,
+  approvePrivateBooking
+);
 
 export default router;

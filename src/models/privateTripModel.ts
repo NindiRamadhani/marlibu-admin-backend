@@ -73,6 +73,7 @@ const BOOKING_SELECT = `
     ) AS promo_code,
     b.notes,
 
+    c.user_id,
     c.customer_code,
     c.name AS customer_name,
     c.phone AS customer_phone,
@@ -393,6 +394,7 @@ export class PrivateTripModel {
     return rows.map((booking: any) => ({
       ...booking,
       id: Number(booking.id),
+      user_id: booking.user_id != null ? Number(booking.user_id) : null,
       city_id: Number(booking.city_id),
       transport_id: Number(booking.transport_id),
       total_amount: Number(booking.total_amount),
@@ -433,6 +435,25 @@ export class PrivateTripModel {
       'WHERE c.user_id = ?',
       [userId]
     );
+  }
+
+  // ==========================================================
+  // APPROVE (ACC) BOOKING PRIVATE TRIP (ADMIN)
+  // ==========================================================
+
+  static async approveBooking(
+    bookingCode: string,
+    status = 'confirmed'
+  ) {
+    const [result]: any = await pool.query(
+      `UPDATE bookings
+       SET booking_status = ?
+       WHERE booking_code = ?
+         AND booking_type = 'private'`,
+      [status, bookingCode]
+    );
+
+    return result;
   }
 
   // ==========================================================

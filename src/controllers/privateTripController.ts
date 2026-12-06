@@ -1,4 +1,3 @@
-
 import { Request, Response } from 'express';
 import fs from 'fs';
 import path from 'path';
@@ -7,6 +6,7 @@ import {
   PrivateTripModel,
   CityInput,
 } from '../models/privateTripModel';
+import { NotificationModel } from '../models/notificationModel';
 
 // ============================================================
 // HELPER IMAGE
@@ -554,6 +554,83 @@ export const getPrivateBookingByCode = async (
     res.status(500).json({
       success: false,
       message: 'Gagal mengambil detail pesanan Private Trip',
+    });
+  }
+};
+
+// ============================================================
+// APPROVE (ACC) PRIVATE BOOKING & KIRIM NOTIFIKASI KE USER
+// PATCH /api/private-trips/bookings/:bookingCode/approve
+// ============================================================
+
+export const approvePrivateBooking = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const bookingCode = String(
+      req.params.bookingCode ?? ''
+    ).trim();
+
+    if (!bookingCode) {
+      res.status(400).json({
+        success: false,
+        message: 'Kode booking wajib diisi',
+      });
+      return;
+    }
+
+    const booking =
+      await PrivateTripModel.getBookingByCode(bookingCode);
+
+    if (!booking) {
+      res.status(404).json({
+        success: false,
+        message: 'Pesanan Private Trip tidak ditemukan',
+      });
+      return;
+    }
+
+    // Update status pesanan menjadi disetujui (ACC)
+    await PrivateTripModel.approveBooking(bookingCode);
+
+    // Kirim notifikasi ke akun mobile user pemilik pesanan
+    const bookingData = booking as Record<string, any>;
+    const userId = Number(bookingData.user_id);
+
+    if (Number.isInteger(userId) && userId > 0) {
+      const code = bookingData.booking_code || bookingCode;
+      const refId = bookingData.id ? Number(bookingData.id) : null;
+
+      try {
+        await NotificationModel.create({
+          user_id: userId,
+          category: 'Informasi',
+          title: 'Private Trip Disetujui!',
+          message: `Pesanan Private Trip (${code}) telah di-ACC oleh admin. Silakan lanjutkan ke pembayaran.`,
+          action: `/private-trip/bookings/${code}`,
+          ref_type: 'private_trip',
+          ref_id: refId,
+        });
+      } catch (notifError) {
+        console.error('Gagal menyimpan notifikasi ACC private trip:', notifError);
+      }
+    }
+
+    const updatedBooking =
+      await PrivateTripModel.getBookingByCode(bookingCode);
+
+    res.status(200).json({
+      success: true,
+      message: 'Pesanan Private Trip berhasil di-ACC',
+      data: updatedBooking,
+    });
+  } catch (error) {
+    console.error('Approve private booking error:', error);
+
+    res.status(500).json({
+      success: false,
+      message: 'Gagal menyetujui pesanan Private Trip',
     });
   }
 };
