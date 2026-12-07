@@ -29,6 +29,8 @@ export interface CreatePrivateBookingInput {
   passenger_count: number;
   pickup_address: string;
   pickup_maps_link: string | null;
+  // BARU: AREA - area layanan penjemputan (malang / surabaya)
+  pickup_area: string;
   pickup_date: string;
   pickup_time: string;
   contact_name: string;
@@ -82,6 +84,8 @@ const BOOKING_SELECT = `
     ptb.contact_phone,
     ptb.pickup_address,
     ptb.pickup_maps_link,
+    -- BARU: AREA
+    ptb.pickup_area,
 
     DATE_FORMAT(ptb.pickup_date, '%Y-%m-%d') AS pickup_date,
     TIME_FORMAT(ptb.pickup_time, '%H:%i') AS pickup_time,
@@ -105,7 +109,7 @@ const BOOKING_SELECT = `
     t.plate_number,
     t.capacity,
 
-    -- BARU: ID pembayaran terakhir, dibutuhkan layar pembayaran di aplikasi
+    -- BARU: ID pembayaran terakhir, dibutuhkan layar pembayaran
     (
       SELECT p.id
       FROM payments p
@@ -345,7 +349,21 @@ export class PrivateTripModel {
   // UNIT KENDARAAN (MOBILE)
   // ==========================================================
 
-  // Mengambil unit yang tersedia dan kapasitas mencukupi
+  // Batas maksimal penumpang = kapasitas terbesar
+  // dari unit yang berstatus available (0 jika belum ada unit)
+  static async getMaxPassengers(): Promise<number> {
+    const [rows]: any = await pool.query(
+      `SELECT MAX(capacity) AS max_capacity
+       FROM transports
+       WHERE status = 'available'`
+    );
+
+    return Number(rows[0]?.max_capacity ?? 0);
+  }
+
+  // Hanya unit dengan kapasitas paling pas.
+  // Contoh: 1-6 penumpang -> unit kapasitas 6,
+  // 7-11 penumpang -> unit kapasitas 11.
   static async getAvailableUnits(passengers: number) {
     const [rows]: any = await pool.query(
       `SELECT
@@ -361,8 +379,13 @@ export class PrivateTripModel {
          private_trip_surcharge
        FROM transports
        WHERE status = 'available'
-         AND capacity >= ?
-       ORDER BY capacity ASC, vehicle_name ASC`,
+         AND capacity = (
+           SELECT MIN(t2.capacity)
+           FROM transports t2
+           WHERE t2.status = 'available'
+             AND t2.capacity >= ?
+         )
+       ORDER BY vehicle_name ASC`,
       [passengers]
     );
 
@@ -394,7 +417,8 @@ export class PrivateTripModel {
     return rows.map((booking: any) => ({
       ...booking,
       id: Number(booking.id),
-      user_id: booking.user_id != null ? Number(booking.user_id) : null,
+      user_id:
+        booking.user_id != null ? Number(booking.user_id) : null,
       city_id: Number(booking.city_id),
       transport_id: Number(booking.transport_id),
       total_amount: Number(booking.total_amount),
@@ -407,7 +431,9 @@ export class PrivateTripModel {
       destinations: booking.destinations ?? '',
       // BARU: payment_id sebagai angka (null kalau belum ada)
       payment_id:
-        booking.payment_id != null ? Number(booking.payment_id) : null,
+        booking.payment_id != null
+          ? Number(booking.payment_id)
+          : null,
     }));
   }
 
@@ -522,6 +548,25 @@ export class PrivateTripModel {
         );
       }
 
+      // Unit harus sesuai tingkatan kapasitas
+      // (cegah pilih Hiace untuk 3 orang lewat request manual)
+      const [tierRows]: any = await conn.query(
+        `SELECT MIN(capacity) AS tier
+         FROM transports
+         WHERE status = 'available'
+           AND capacity >= ?`,
+        [input.passenger_count]
+      );
+
+      if (
+        Number(unitRows[0].capacity) !==
+        Number(tierRows[0]?.tier)
+      ) {
+        throw badRequest(
+          'Unit tidak sesuai dengan jumlah penumpang.'
+        );
+      }
+
       // ------------------------------------------------------
       // 4. Hitung total harga
       // ------------------------------------------------------
@@ -559,7 +604,10 @@ export class PrivateTripModel {
 
         const promo = promoRows[0];
 
-        if (promo.status === 'expired' || !Number(promo.is_not_ended)) {
+        if (
+          promo.status === 'expired' ||
+          !Number(promo.is_not_ended)
+        ) {
           throw badRequest('Promo sudah kedaluwarsa.');
         }
 
@@ -572,11 +620,16 @@ export class PrivateTripModel {
         }
 
         if (total < Number(promo.min_purchase ?? 0)) {
-          throw badRequest('Belum memenuhi minimum belanja promo.');
+          throw badRequest(
+            'Belum memenuhi minimum belanja promo.'
+          );
         }
 
         // Kuota total promo
-        if (promo.usage_limit != null && Number(promo.usage_limit) > 0) {
+        if (
+          promo.usage_limit != null &&
+          Number(promo.usage_limit) > 0
+        ) {
           const [usedRows]: any = await conn.query(
             `SELECT COUNT(*) AS total
              FROM booking_promos bp
@@ -590,7 +643,10 @@ export class PrivateTripModel {
             [promo.id]
           );
 
-          if (Number(usedRows[0]?.total ?? 0) >= Number(promo.usage_limit)) {
+          if (
+            Number(usedRows[0]?.total ?? 0) >=
+            Number(promo.usage_limit)
+          ) {
             throw badRequest('Kuota promo sudah penuh.');
           }
         }
@@ -633,17 +689,25 @@ export class PrivateTripModel {
         // Hitung diskon (rumus sama dengan POST /api/promos/validate)
         let discount =
           promo.discount_type === 'percentage'
-            ? Math.round((total * Number(promo.discount_value)) / 100)
+            ? Math.round(
+                (total * Number(promo.discount_value)) / 100
+              )
             : Math.round(Number(promo.discount_value));
 
         const maxDiscount =
-          promo.max_discount == null ? null : Number(promo.max_discount);
+          promo.max_discount == null
+            ? null
+            : Number(promo.max_discount);
 
-        if (maxDiscount !== null && maxDiscount > 0 && discount > maxDiscount) {
+        if (
+          maxDiscount !== null &&
+          maxDiscount > 0 &&
+          discount > maxDiscount
+        ) {
           discount = Math.round(maxDiscount);
         }
 
-        // Total akhir minimal Rp1 supaya alur pembayaran tetap valid
+        // Total akhir minimal Rp1 supaya alur pembayaran valid
         discountAmount = Math.min(
           Math.max(discount, 0),
           Math.max(total - 1, 0)
@@ -784,10 +848,11 @@ export class PrivateTripModel {
              contact_phone,
              pickup_address,
              pickup_maps_link,
+             pickup_area,
              pickup_date,
              pickup_time
            )
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           bookingId,
           input.city_id,
@@ -796,6 +861,7 @@ export class PrivateTripModel {
           input.contact_phone,
           input.pickup_address,
           input.pickup_maps_link,
+          input.pickup_area,
           input.pickup_date,
           input.pickup_time,
         ]

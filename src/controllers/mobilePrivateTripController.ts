@@ -22,6 +22,40 @@ const getAuthenticatedUserId = (
 };
 
 // ============================================================
+// HELPER BATAS PENUMPANG
+// Mengembalikan true jika jumlah penumpang diizinkan.
+// Jika tidak, respons 400 sudah dikirim.
+// ============================================================
+
+const checkPassengerLimit = async (
+  passengers: number,
+  res: Response
+): Promise<boolean> => {
+  const maxPassengers =
+    await PrivateTripModel.getMaxPassengers();
+
+  if (maxPassengers < 1) {
+    res.status(400).json({
+      success: false,
+      message: 'Belum ada kendaraan privat trip yang tersedia.',
+    });
+    return false;
+  }
+
+  if (passengers > maxPassengers) {
+    res.status(400).json({
+      success: false,
+      message:
+        `Jumlah penumpang privat trip maksimal ` +
+        `${maxPassengers} orang.`,
+    });
+    return false;
+  }
+
+  return true;
+};
+
+// ============================================================
 // GET DAFTAR KOTA PRIVATE TRIP
 // GET /api/mobile/private-trips/cities
 // ============================================================
@@ -50,6 +84,35 @@ export const getCities = async (
 };
 
 // ============================================================
+// GET BATAS PENUMPANG PRIVATE TRIP
+// GET /api/mobile/private-trips/limits
+// ============================================================
+
+export const getLimits = async (
+  _req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const maxPassengers =
+      await PrivateTripModel.getMaxPassengers();
+
+    res.status(200).json({
+      success: true,
+      message: 'Berhasil mengambil batas penumpang.',
+      data: { max_passengers: maxPassengers },
+    });
+
+  } catch (error) {
+    console.error('Mobile get limits error:', error);
+
+    res.status(500).json({
+      success: false,
+      message: 'Gagal mengambil batas penumpang.',
+    });
+  }
+};
+
+// ============================================================
 // GET DAFTAR UNIT KENDARAAN
 // GET /api/mobile/private-trips/units?passengers=5
 // ============================================================
@@ -69,6 +132,10 @@ export const getUnits = async (
         success: false,
         message: 'Jumlah penumpang harus berupa angka minimal 1.',
       });
+      return;
+    }
+
+    if (!(await checkPassengerLimit(passengers, res))) {
       return;
     }
 
@@ -147,7 +214,7 @@ export const createBooking = async (
       b.notes ?? ''
     ).trim();
 
-    // BARU: kode promo opsional
+    // Kode promo opsional
     const promoCode = String(
       b.promo_code ?? ''
     ).trim();
@@ -186,6 +253,10 @@ export const createBooking = async (
         success: false,
         message: 'Jumlah penumpang minimal 1.',
       });
+      return;
+    }
+
+    if (!(await checkPassengerLimit(passengerCount, res))) {
       return;
     }
 

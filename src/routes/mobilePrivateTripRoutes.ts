@@ -1,7 +1,7 @@
-
 import { Router } from 'express';
 import {
   getCities,
+  getLimits,
   getUnits,
   createBooking,
   getMyBookings,
@@ -17,6 +17,7 @@ const router = Router();
 
 // Katalog Private Trip
 router.get('/cities', getCities);
+router.get('/limits', getLimits);
 router.get('/units', getUnits);
 
 // Booking Private Trip
