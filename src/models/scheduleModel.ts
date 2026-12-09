@@ -8,6 +8,7 @@ export interface ScheduleData extends RowDataPacket {
   transport_id: number;
   departure_datetime: string;
   arrival_datetime: string | null;
+  duration_minutes?: number | null;
   price: number;
   quota: number;
   status: 'scheduled' | 'boarding' | 'departed' | 'completed' | 'cancelled';
@@ -17,6 +18,7 @@ export interface ScheduleData extends RowDataPacket {
   route_code?: string;
   origin_city?: string;
   destination_city?: string;
+  estimated_duration?: number | null;
   vehicle_name?: string;
   plate_number?: string;
   capacity?: number;
@@ -30,6 +32,7 @@ export interface ScheduleInput {
   transport_id: number;
   departure_datetime: string;
   arrival_datetime?: string | null;
+  duration_minutes?: number | null;
   price: number;
   quota: number;
   status?: ScheduleData['status'];

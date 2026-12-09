@@ -25,6 +25,51 @@ const normalizeDateTimeMinute = (rawVal: unknown): string => {
   return datePart && timePart ? `${datePart} ${timePart}` : datePart;
 };
 
+const parseDurationMinutes = (body: any): number | null => {
+  const raw =
+    body?.duration_minutes ??
+    body?.estimated_duration ??
+    body?.estimasi_menit ??
+    body?.duration ??
+    body?.durasi;
+  if (raw === undefined || raw === null || raw === '') return null;
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    return Math.round(raw);
+  }
+  const str = String(raw).trim().toLowerCase();
+  if (!str) return null;
+  if (/^\d+$/.test(str)) {
+    const val = Number(str);
+    return val > 0 ? val : null;
+  }
+  let total = 0;
+  const jamMatch = str.match(/(\d+)\s*jam/);
+  const mntMatch = str.match(/(\d+)\s*(?:mnt|menit)/);
+  if (jamMatch) total += Number(jamMatch[1]) * 60;
+  if (mntMatch) total += Number(mntMatch[1]);
+  return total > 0 ? total : null;
+};
+
+const formatSqlDateTime = (dateObj: Date): string => {
+  const y = dateObj.getFullYear();
+  const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+  const d = String(dateObj.getDate()).padStart(2, '0');
+  const hh = String(dateObj.getHours()).padStart(2, '0');
+  const mm = String(dateObj.getMinutes()).padStart(2, '0');
+  const ss = String(dateObj.getSeconds()).padStart(2, '0');
+  return `${y}-${m}-${d} ${hh}:${mm}:${ss}`;
+};
+
+const computeArrivalFromMinutes = (
+  departureStr: string,
+  durationMinutes: number
+): string | null => {
+  const depDate = new Date(departureStr);
+  if (Number.isNaN(depDate.getTime()) || durationMinutes <= 0) return null;
+  const arrDate = new Date(depDate.getTime() + durationMinutes * 60 * 1000);
+  return formatSqlDateTime(arrDate);
+};
+
 // GET: Mengambil daftar nomor kursi yang sudah terisi pada jadwal, unit, dan waktu tertentu
 export const getBookedSeatsBySchedule = async (
   req: Request,
@@ -320,12 +365,20 @@ export const createSchedule = async (
       });
     }
 
+    const durationMins = parseDurationMinutes(req.body);
+    const computedArrival =
+      arrival_datetime ||
+      (durationMins
+        ? computeArrivalFromMinutes(departure_datetime, durationMins)
+        : null);
+
     const data: ScheduleInput = {
       schedule_code: code,
       route_id: Number(route_id),
       transport_id: Number(transport_id),
       departure_datetime,
-      arrival_datetime: arrival_datetime || null,
+      arrival_datetime: computedArrival,
+      ...(durationMins ? { duration_minutes: durationMins } : {}),
       price: Number(price),
       quota: Number(quota),
       status: status || 'scheduled',
@@ -462,6 +515,11 @@ export const updateSchedule = async (
       data.departure_datetime = body.departure_datetime;
     }
 
+    const durationMins = parseDurationMinutes(body);
+    if (durationMins) {
+      data.duration_minutes = durationMins;
+    }
+
     if (body.arrival_datetime !== undefined) {
       if (
         body.arrival_datetime !== null &&
@@ -475,6 +533,12 @@ export const updateSchedule = async (
       }
 
       data.arrival_datetime = body.arrival_datetime;
+    } else if (durationMins) {
+      const baseDeparture = data.departure_datetime ?? existing.departure_datetime;
+      const nextArrival = computeArrivalFromMinutes(baseDeparture, durationMins);
+      if (nextArrival) {
+        data.arrival_datetime = nextArrival;
+      }
     }
 
     const finalDeparture = data.departure_datetime ?? existing.departure_datetime;
