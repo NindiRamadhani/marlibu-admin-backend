@@ -1,3 +1,4 @@
+
 import pool from '../config/db';
 
 export interface CreateBookingInput {
@@ -91,7 +92,45 @@ const BOOKING_SELECT = `
       pt.plate_number
     ) AS plate_number,
 
-    ptb.pickup_address,
+    COALESCE(
+      NULLIF(ptb.pickup_address, ''),
+      CASE
+        WHEN b.notes IS NOT NULL AND INSTR(b.notes, 'Alamat Jemput:') > 0
+        THEN NULLIF(
+          TRIM(
+            LEADING ':' FROM TRIM(
+              SUBSTRING_INDEX(
+                SUBSTRING_INDEX(b.notes, 'Alamat Jemput:', -1),
+                ' | ',
+                1
+              )
+            )
+          ),
+          ''
+        )
+        ELSE NULL
+      END
+    ) AS pickup_address,
+
+    COALESCE(
+      NULLIF(ptb.pickup_address, ''),
+      CASE
+        WHEN b.notes IS NOT NULL AND INSTR(b.notes, 'Alamat Jemput:') > 0
+        THEN NULLIF(
+          TRIM(
+            LEADING ':' FROM TRIM(
+              SUBSTRING_INDEX(
+                SUBSTRING_INDEX(b.notes, 'Alamat Jemput:', -1),
+                ' | ',
+                1
+              )
+            )
+          ),
+          ''
+        )
+        ELSE NULL
+      END
+    ) AS alamat_penjemputan,
 
     DATE_FORMAT(
       ptb.pickup_date,
@@ -107,7 +146,17 @@ const BOOKING_SELECT = `
     p.payment_code,
     p.payment_method,
     p.amount AS payment_amount,
-    p.status AS payment_status
+    p.status AS payment_status,
+
+    (
+      SELECT GROUP_CONCAT(
+        bs.seat_number
+        ORDER BY CAST(bs.seat_number AS UNSIGNED), bs.seat_number
+        SEPARATOR ', '
+      )
+      FROM booking_seats bs
+      WHERE bs.booking_id = b.id
+    ) AS seat_numbers
 
   FROM bookings b
 

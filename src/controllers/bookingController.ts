@@ -1,3 +1,4 @@
+
 import { Request, Response } from 'express';
 import pool from '../config/db';
 import { BookingModel } from '../models/bookingModel';
@@ -130,8 +131,18 @@ export const createBooking = async (req: Request, res: Response) => {
     const passengerName = String(
       req.body.passenger_name ?? req.body.customer_name ?? ''
     ).trim();
+
     const passengerPhone = String(
       req.body.passenger_phone ?? req.body.customer_phone ?? ''
+    ).trim();
+
+    // DIPERBAIKI: menerima berbagai nama properti dari aplikasi mobile.
+    const pickupAddress = String(
+      req.body.pickup_address ??
+      req.body.pickupAddress ??
+      req.body.alamat_penjemputan ??
+      req.body.alamatPenjemputan ??
+      ''
     ).trim();
 
     const passengerCount =
@@ -215,22 +226,37 @@ export const createBooking = async (req: Request, res: Response) => {
     const detailCatatan = [
       passengerName ? `Penumpang: ${passengerName}` : null,
       passengerPhone ? `HP: ${passengerPhone}` : null,
-      req.body.pickup_location ? `Jemput: ${req.body.pickup_location}` : null,
-      req.body.dropoff_location ? `Antar: ${req.body.dropoff_location}` : null,
+      pickupAddress ? `Alamat Jemput: ${pickupAddress}` : null,
+      (req.body.pickup_location ?? req.body.pickupLocation)
+        ? `Jemput: ${req.body.pickup_location ?? req.body.pickupLocation}`
+        : null,
+      (req.body.dropoff_location ?? req.body.dropoffLocation)
+        ? `Antar: ${req.body.dropoff_location ?? req.body.dropoffLocation}`
+        : null,
       req.body.seat_number ? `Kursi: ${req.body.seat_number}` : null,
       req.body.promo_code ? `Promo: ${req.body.promo_code}` : null,
     ]
       .filter(Boolean)
       .join(' | ');
 
-    const notesToUse =
+    let notesToUse =
       req.body.notes !== undefined && req.body.notes !== null
-        ? req.body.notes
+        ? String(req.body.notes)
         : detailCatatan || null;
+
+    // Pastikan alamat penjemputan tersimpan di notes.
+    if (
+      pickupAddress &&
+      notesToUse &&
+      !notesToUse.includes('Alamat Jemput:')
+    ) {
+      notesToUse = `${notesToUse} | Alamat Jemput: ${pickupAddress}`;
+    }
 
     // BARU: ambil nomor kursi dari request Flutter (seats / seat_numbers / seat_number)
     const rawSeats =
       req.body.seats ?? req.body.seat_numbers ?? req.body.seat_number ?? [];
+
     const seatList: string[] = Array.from(
       new Set(
         (Array.isArray(rawSeats) ? rawSeats : String(rawSeats).split(','))
@@ -260,16 +286,29 @@ export const createBooking = async (req: Request, res: Response) => {
       seats: seatList, // BARU
     });
 
+    const resolvedPickup =
+      created?.pickup_address ??
+      created?.alamat_penjemputan ??
+      (pickupAddress || null);
+
     const responseData =
       created && typeof created === 'object'
         ? {
             ...created,
+            pickup_address: resolvedPickup,
+            alamat_penjemputan: resolvedPickup,
+            seats: seatList,
+            seat_numbers: created.seat_numbers ?? seatList.join(', '),
             passenger_name: passengerName || null,
             passenger_phone: passengerPhone || null,
           }
         : {
             id: created,
             booking_code: bookingCodeToUse,
+            pickup_address: resolvedPickup,
+            alamat_penjemputan: resolvedPickup,
+            seats: seatList,
+            seat_numbers: seatList.join(', '),
             passenger_name: passengerName || null,
             passenger_phone: passengerPhone || null,
           };
