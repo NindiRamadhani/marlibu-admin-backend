@@ -63,6 +63,15 @@ export const chat = async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
+    // Server Google sedang penuh atau terganggu (sudah dicoba ulang otomatis)
+    if (error?.status === 503 || error?.status === 504) {
+      res.status(503).json({
+        success: false,
+        message: 'Asisten AI sedang ramai digunakan. Coba lagi beberapa saat lagi.',
+      });
+      return;
+    }
+
     res.status(500).json({
       success: false,
       message: 'Asisten AI sedang tidak dapat menjawab. Coba lagi nanti.',

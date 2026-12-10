@@ -346,6 +346,87 @@ const buildMarlibuContext = async (): Promise<string> => {
   return lines.join('\n');
 };
 
+// ============================================================
+// PEMANGGILAN GEMINI: PERCOBAAN ULANG + MODEL CADANGAN
+// ============================================================
+
+const tunda = (ms: number): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, ms));
+
+// Error sementara di sisi Google (server penuh atau gangguan jaringan):
+// layak dicoba ulang. 429 (kuota habis) sengaja tidak termasuk,
+// karena mengulang tidak membantu.
+const errorSementara = (error: any): boolean => {
+  const status = Number(error?.status);
+  if (status === 500 || status === 503 || status === 504) return true;
+
+  return /fetch failed|ECONNRESET|ETIMEDOUT/i.test(
+    String(error?.message ?? '')
+  );
+};
+
+const panggilGemini = (
+  model: string,
+  contents: any[],
+  systemInstruction: string
+) =>
+  getGeminiClient().models.generateContent({
+    model,
+    contents,
+    config: {
+      systemInstruction,
+      temperature: 0.6,
+      maxOutputTokens: 700,
+    },
+  });
+
+// Mencoba model utama sampai 3 kali. Kalau tetap gagal karena Google sibuk
+// dan GEMINI_FALLBACK_MODEL diisi di .env, coba model cadangan satu kali.
+// Kalau semuanya gagal, yang dilaporkan adalah error model utama.
+const generateDenganUlang = async (
+  contents: any[],
+  systemInstruction: string
+) => {
+  const modelUtama = getGeminiModel();
+  const modelCadangan = (process.env.GEMINI_FALLBACK_MODEL ?? '').trim();
+  const jedaUlang = [800, 2000]; // milidetik, jadi total 3 percobaan
+
+  let errorUtama: any;
+
+  for (let i = 0; i <= jedaUlang.length; i++) {
+    try {
+      return await panggilGemini(modelUtama, contents, systemInstruction);
+    } catch (error: any) {
+      errorUtama = error;
+
+      // Error yang bukan sementara (kunci salah, kuota habis, dll.)
+      // langsung dilempar tanpa mengulang.
+      if (!errorSementara(error)) throw error;
+
+            const jeda = jedaUlang[i];
+      if (jeda !== undefined) {
+        console.warn(
+          `Gemini sibuk (status ${error?.status}), mencoba ulang dalam ${jeda} ms`
+        );
+        await tunda(jeda);
+      }
+    }
+  }
+
+  if (modelCadangan && modelCadangan !== modelUtama) {
+    try {
+      console.warn(
+        `Model utama sibuk, beralih ke model cadangan: ${modelCadangan}`
+      );
+      return await panggilGemini(modelCadangan, contents, systemInstruction);
+    } catch (errorCadangan: any) {
+      console.error('Model cadangan juga gagal:', errorCadangan);
+    }
+  }
+
+  throw errorUtama;
+};
+
 export const generateChatReply = async (
   message: string,
   history: ChatTurn[]
@@ -370,15 +451,10 @@ export const generateChatReply = async (
     { role: 'user', parts: [{ text: message }] },
   ];
 
-  const response = await getGeminiClient().models.generateContent({
-    model: getGeminiModel(),
+  const response = await generateDenganUlang(
     contents,
-    config: {
-      systemInstruction: `${BASE_PROMPT}\n\n${dataBlock}`,
-      temperature: 0.6,
-      maxOutputTokens: 700,
-    },
-  });
+    `${BASE_PROMPT}\n\n${dataBlock}`
+  );
 
   const reply = response.text?.trim();
 
