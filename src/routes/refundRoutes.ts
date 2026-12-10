@@ -1,17 +1,18 @@
 import { Router } from 'express';
+import { authMiddleware } from '../middlewares/authMiddleware';
+import { adminMiddleware } from '../middlewares/adminMiddleware';
 import {
   getAllRefunds,
   createRefund,
   createMobileRefund,
   updateRefundStatus,
 } from '../controllers/refundController';
-import { authMiddleware } from '../middlewares/authMiddleware';
 
 const router = Router();
 
-router.get('/', getAllRefunds);
-router.post('/', createRefund);
+router.get('/', authMiddleware, adminMiddleware, getAllRefunds);
+router.post('/', authMiddleware, adminMiddleware, createRefund);
 router.post('/mobile', authMiddleware, createMobileRefund);
-router.put('/:id', updateRefundStatus);
+router.put('/:id', authMiddleware, adminMiddleware, updateRefundStatus);
 
 export default router;

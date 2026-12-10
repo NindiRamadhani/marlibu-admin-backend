@@ -1,5 +1,6 @@
 import { Router } from 'express';
-
+import { authMiddleware } from '../middlewares/authMiddleware';
+import { adminMiddleware } from '../middlewares/adminMiddleware';
 import {
   getAllSchedules,
   getScheduleById,
@@ -11,22 +12,11 @@ import {
 
 const router = Router();
 
-// GET semua jadwal
 router.get('/', getAllSchedules);
-
-// GET kursi terisi pada jadwal tertentu (harus di atas /:id)
 router.get('/:id/seats', getBookedSeatsBySchedule);
-
-// GET detail jadwal
 router.get('/:id', getScheduleById);
-
-// POST tambah jadwal
-router.post('/', createSchedule);
-
-// PUT edit jadwal
-router.put('/:id', updateSchedule);
-
-// DELETE hapus jadwal
-router.delete('/:id', deleteSchedule);
+router.post('/', authMiddleware, adminMiddleware, createSchedule);
+router.put('/:id', authMiddleware, adminMiddleware, updateSchedule);
+router.delete('/:id', authMiddleware, adminMiddleware, deleteSchedule);
 
 export default router;

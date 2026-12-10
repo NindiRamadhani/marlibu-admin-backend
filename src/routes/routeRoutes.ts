@@ -1,6 +1,6 @@
-
 import { Router } from 'express';
-
+import { authMiddleware } from '../middlewares/authMiddleware';
+import { adminMiddleware } from '../middlewares/adminMiddleware';
 import {
   getAllRoutes,
   getRouteById,
@@ -11,19 +11,10 @@ import {
 
 const router = Router();
 
-// GET: Semua data rute
 router.get('/', getAllRoutes);
-
-// GET: Detail rute berdasarkan ID
 router.get('/:id', getRouteById);
-
-// POST: Tambah rute
-router.post('/', createRoute);
-
-// PUT: Edit rute
-router.put('/:id', updateRoute);
-
-// DELETE: Hapus rute
-router.delete('/:id', deleteRoute);
+router.post('/', authMiddleware, adminMiddleware, createRoute);
+router.put('/:id', authMiddleware, adminMiddleware, updateRoute);
+router.delete('/:id', authMiddleware, adminMiddleware, deleteRoute);
 
 export default router;

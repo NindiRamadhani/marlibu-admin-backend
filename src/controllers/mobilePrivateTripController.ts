@@ -72,7 +72,6 @@ export const getCities = async (
       message: 'Berhasil mengambil daftar kota.',
       data,
     });
-
   } catch (error) {
     console.error('Mobile get cities error:', error);
 
@@ -101,7 +100,6 @@ export const getLimits = async (
       message: 'Berhasil mengambil batas penumpang.',
       data: { max_passengers: maxPassengers },
     });
-
   } catch (error) {
     console.error('Mobile get limits error:', error);
 
@@ -124,10 +122,7 @@ export const getUnits = async (
   try {
     const passengers = Number(req.query.passengers);
 
-    if (
-      !Number.isInteger(passengers) ||
-      passengers < 1
-    ) {
+    if (!Number.isInteger(passengers) || passengers < 1) {
       res.status(400).json({
         success: false,
         message: 'Jumlah penumpang harus berupa angka minimal 1.',
@@ -147,7 +142,6 @@ export const getUnits = async (
       message: 'Berhasil mengambil daftar kendaraan.',
       data,
     });
-
   } catch (error) {
     console.error('Mobile get units error:', error);
 
@@ -186,47 +180,22 @@ export const createBooking = async (
     const transportId = Number(b.transport_id);
     const passengerCount = Number(b.passenger_count);
 
-    const pickupAddress = String(
-      b.pickup_address ?? ''
-    ).trim();
-
-    const pickupDate = String(
-      b.pickup_date ?? ''
-    ).trim();
-
-    const pickupTime = String(
-      b.pickup_time ?? ''
-    ).trim();
-
-    const contactName = String(
-      b.contact_name ?? ''
-    ).trim();
-
-    const contactPhone = String(
-      b.contact_phone ?? ''
-    ).replace(/[\s-]/g, '');
-
-    const mapsLink = String(
-      b.pickup_maps_link ?? ''
-    ).trim();
-
-    const notes = String(
-      b.notes ?? ''
-    ).trim();
+    const pickupAddress = String(b.pickup_address ?? '').trim();
+    const pickupDate = String(b.pickup_date ?? '').trim();
+    const pickupTime = String(b.pickup_time ?? '').trim();
+    const contactName = String(b.contact_name ?? '').trim();
+    const contactPhone = String(b.contact_phone ?? '').replace(/[\s-]/g, '');
+    const mapsLink = String(b.pickup_maps_link ?? '').trim();
+    const notes = String(b.notes ?? '').trim();
 
     // Kode promo opsional
-    const promoCode = String(
-      b.promo_code ?? ''
-    ).trim();
+    const promoCode = String(b.promo_code ?? '').trim();
 
     // ========================================================
     // 3. VALIDASI DATA BOOKING
     // ========================================================
 
-    if (
-      !Number.isInteger(cityId) ||
-      cityId <= 0
-    ) {
+    if (!Number.isInteger(cityId) || cityId <= 0) {
       res.status(400).json({
         success: false,
         message: 'Kota wajib dipilih.',
@@ -234,10 +203,7 @@ export const createBooking = async (
       return;
     }
 
-    if (
-      !Number.isInteger(transportId) ||
-      transportId <= 0
-    ) {
+    if (!Number.isInteger(transportId) || transportId <= 0) {
       res.status(400).json({
         success: false,
         message: 'Unit transportasi wajib dipilih.',
@@ -245,10 +211,7 @@ export const createBooking = async (
       return;
     }
 
-    if (
-      !Number.isInteger(passengerCount) ||
-      passengerCount < 1
-    ) {
+    if (!Number.isInteger(passengerCount) || passengerCount < 1) {
       res.status(400).json({
         success: false,
         message: 'Jumlah penumpang minimal 1.',
@@ -285,9 +248,7 @@ export const createBooking = async (
     }
 
     // Validasi format tanggal YYYY-MM-DD
-    if (
-      !/^\d{4}-\d{2}-\d{2}$/.test(pickupDate)
-    ) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(pickupDate)) {
       res.status(400).json({
         success: false,
         message: 'Format tanggal harus YYYY-MM-DD.',
@@ -296,9 +257,7 @@ export const createBooking = async (
     }
 
     // Pastikan tanggal benar-benar valid
-    const picked = new Date(
-      `${pickupDate}T00:00:00`
-    );
+    const picked = new Date(`${pickupDate}T00:00:00`);
 
     if (
       Number.isNaN(picked.getTime()) ||
@@ -326,9 +285,7 @@ export const createBooking = async (
     }
 
     // Validasi format jam HH:mm
-    if (
-      !/^([01]\d|2[0-3]):[0-5]\d$/.test(pickupTime)
-    ) {
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(pickupTime)) {
       res.status(400).json({
         success: false,
         message: 'Format jam harus HH:mm.',
@@ -345,6 +302,7 @@ export const createBooking = async (
       city_id: cityId,
       transport_id: transportId,
       passenger_count: passengerCount,
+      pickup_area: '',
       pickup_address: pickupAddress,
       pickup_maps_link: mapsLink || null,
       pickup_date: pickupDate,
@@ -364,7 +322,6 @@ export const createBooking = async (
       message: 'Booking privat trip berhasil dibuat.',
       data: booking,
     });
-
   } catch (error) {
     const err = error as {
       status?: number;
@@ -379,10 +336,7 @@ export const createBooking = async (
       return;
     }
 
-    console.error(
-      'Mobile create private booking error:',
-      error
-    );
+    console.error('Mobile create private booking error:', error);
 
     res.status(500).json({
       success: false,
@@ -422,12 +376,8 @@ export const getMyBookings = async (
       message: 'Berhasil mengambil riwayat privat trip.',
       data,
     });
-
   } catch (error) {
-    console.error(
-      'Mobile get my private bookings error:',
-      error
-    );
+    console.error('Mobile get my private bookings error:', error);
 
     res.status(500).json({
       success: false,

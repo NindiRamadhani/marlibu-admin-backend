@@ -1,6 +1,6 @@
-
 import { Router } from 'express';
-
+import { authMiddleware } from '../middlewares/authMiddleware';
+import { adminMiddleware } from '../middlewares/adminMiddleware';
 import {
   getAllCustomers,
   getCustomerById,
@@ -9,17 +9,11 @@ import {
 } from '../controllers/customerController';
 
 const router = Router();
+router.use(authMiddleware, adminMiddleware);
 
-// GET semua pelanggan
 router.get('/', getAllCustomers);
-
-// POST tambah pelanggan
 router.post('/', createCustomer);
-
-// GET detail pelanggan
 router.get('/:id', getCustomerById);
-
-// DELETE pelanggan
 router.delete('/:id', deleteCustomer);
 
 export default router;

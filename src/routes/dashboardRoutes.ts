@@ -1,13 +1,12 @@
-
 import { Router } from 'express';
+import { authMiddleware } from '../middlewares/authMiddleware';
+import { adminMiddleware } from '../middlewares/adminMiddleware';
 import { getDashboardStats } from '../controllers/dashboardController';
 
 const router = Router();
+router.use(authMiddleware, adminMiddleware);
 
-// Dashboard statistics
 router.get('/', getDashboardStats);
-
-// Dashboard statistics (alternative endpoint)
 router.get('/stats', getDashboardStats);
 
 export default router;
